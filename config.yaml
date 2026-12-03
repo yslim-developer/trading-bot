@@ -1,25 +1,10 @@
+# Claude 1순위(.env CLAUDE_PRIMARY_UNTIL) 비용 한도 월 $100:
+# 4종목 x 약 21거래일 x 약 $1.08 ~= $91. 종목을 늘리면 1종목당 월 약 $23 증가.
 watchlist:
+  - AVGO
   - MSFT
-  - MU
-  - NVTS
-  - NVDA
-  - GOOGL
-  - AMZN
   - LLY
   - JPM
-
-# Claude 크레딧 소진 기간(.env CLAUDE_PRIMARY_UNTIL 과 같은 날짜) 동안만 추가 분석.
-# 15종목 x 7회(11/23~12/2, 11/26 휴장) x 약 $1.08 ~= $113. 12/3부터 자동으로 8종목.
-extra_watchlist:
-  until: "2026-12-02"
-  tickers:
-    - COST
-    - FANG
-    - KOID
-    - AAPL
-    - META
-    - AVGO
-    - V
 
 risk_limits:
   buy_cash_ratio: 0.95      # 매수에 쓸 USD(외화) 현금 비율 -- 원화는 사용 안 함
@@ -28,8 +13,8 @@ risk_limits:
   max_concurrent_positions: 10
 
 schedule:
-  run_time_kst: "20:30"     # 분석 시작 (EST 기준, EDT 땐 19:30) -- scripts/run_daily.ps1 이 자동 조정
-  trade_time_et: "09:31"    # 분석이 일찍 끝나면 이 시각(미국 동부, 장 시작 1분 후 = KST 23:31/EDT 22:31)까지 기다렸다가 매매
+  run_time_kst: "22:30"     # 분석 시작 (한국시간 고정) -- 작업 스케줄러 트리거 시각
+  trade_time_et: "09:31"    # 미국 동부 09:31(KST 23:31, EDT 땐 22:31)까지 기다렸다가 매매. 이미 지났으면 분석 끝나는 즉시 매매
 
 approval:
   enabled: false
