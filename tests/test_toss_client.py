@@ -194,3 +194,16 @@ def test_5xx_error_is_retried_up_to_max_then_raises():
         client._get_access_token()
 
     assert session.request.call_count == TossClient.MAX_RETRIES + 1
+
+
+def test_429_is_retried_after_sleep(monkeypatch):
+    monkeypatch.setattr(TossClient, "RATE_LIMIT_SLEEP_SECONDS", 0)
+    session = Mock()
+    session.request.side_effect = [
+        mock_response(429, {"error": {"code": "rate-limit-exceeded", "message": "slow down"}}),
+        mock_response(200, {"access_token": "tok", "expires_in": 3600}),
+    ]
+    client = make_client(session)
+
+    assert client._get_access_token() == "tok"
+    assert session.request.call_count == 2

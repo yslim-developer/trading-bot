@@ -33,7 +33,6 @@ PROVIDER_MODELS = {
 }
 
 FALLBACK_PROVIDERS = [("anthropic", "ANTHROPIC_API_KEY"), ("groq", "GROQ_API_KEY")]
-FALLBACK_TRIGGERS = ("RESOURCE_EXHAUSTED", "UNAVAILABLE")
 
 # 모델별 토큰 사용량 누적 (API 비용 산정용). 폴백 시 두 provider 사용량이 모두 남는다.
 USAGE = UsageMetadataCallbackHandler()
@@ -86,11 +85,10 @@ def main():
             # 크레딧 소진 등 Claude 쪽 어떤 에러든 무료 Gemini 로 넘긴다.
             fallbacks = ["google"]
         else:
+            # Gemini 쪽 어떤 에러든(한도/503 과부하/500/타임아웃 등) 폴백한다 --
+            # 특정 문자열만 폴백하면 그 외 에러로 종목 분석이 통째로 실패한다.
             fallbacks = [p for p, key in FALLBACK_PROVIDERS if os.environ.get(key)]
-            # RESOURCE_EXHAUSTED(일일 한도) 뿐 아니라 503 UNAVAILABLE(Gemini 과부하,
-            # "high demand")도 폴백한다 -- 과부하는 한도와 달리 실행 시점마다 랜덤하게
-            # 터져서, 폴백 없이 두면 해당 종목 분석이 그냥 실패한다.
-            if not any(m in str(exc) for m in FALLBACK_TRIGGERS) or not fallbacks:
+            if not fallbacks:
                 raise
         errors = []
         for provider_used in fallbacks:

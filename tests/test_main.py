@@ -328,7 +328,7 @@ def test_fallback_exhausted_error_produces_distinct_message_and_continues(monkey
     # 죽어서 리셋과 무관하게 재발 가능하다는 걸 명확히 알리는 전용 메시지여야
     # 한다 (일반 Exception 핸들러가 str(exc)만 그대로 echo 하는 것과 구분).
     assert any(
-        "groq 폴백" in text and "AAPL" in text and "재발" in text
+        "groq 폴백" in text and "AAPL 분석 실패" in text
         for text in sent
     )
     assert not any("내일 자동 리셋됨" in text for text in sent)

@@ -25,6 +25,7 @@ class TossApiError(Exception):
 class TossClient:
     BASE_URL = "https://openapi.tossinvest.com"
     MAX_RETRIES = 2
+    RATE_LIMIT_SLEEP_SECONDS = 2.0  # 429 는 잠깐 쉬었다 재시도 (12/2 매수 직전 holdings 조회가 429 로 실행 전체가 죽음)
     TIMEOUT_SECONDS = 10
 
     def __init__(self, client_id, client_secret, session=None):
@@ -51,7 +52,9 @@ class TossClient:
                 self._raise_for_status(resp)
                 return resp.json()
             except TossApiError as exc:
-                if exc.status_code < 500:
+                if exc.status_code == 429:
+                    time.sleep(self.RATE_LIMIT_SLEEP_SECONDS)
+                elif exc.status_code < 500:
                     raise
                 last_exc = exc
             except requests.RequestException as exc:

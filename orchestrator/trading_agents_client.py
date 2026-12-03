@@ -41,12 +41,15 @@ def run_analysis(ticker, run_date, timeout_seconds=1800):
         )
     except subprocess.CalledProcessError as exc:
         stderr = exc.stderr or ""
+        tail = " | ".join(line.strip() for line in stderr.strip().splitlines()[-3:])[-500:]
+        # 실패 원인이 텔레그램에만 남으면 나중에 추적이 안 된다 -- run_daily.ps1 로그에도 남긴다.
+        print(f"[analysis-error] {ticker} exit {exc.returncode}: {tail}", flush=True)
         # docker/run_analysis.py 가 폴백(Claude/groq)까지 실패하면 이 마커를 붙여
         # 재발생시킨다 (RESOURCE_EXHAUSTED 문자열도 같이 섞여 있으므로 이
         # 체크가 아래 QuotaExhaustedError 체크보다 먼저 와야 한다).
         if "FALLBACK_FAILED" in stderr:
             raise FallbackExhaustedError(
-                f"{ticker}: Gemini 한도 초과 + Claude/groq 폴백도 실패"
+                f"{ticker}: 1순위 + 폴백 모두 실패: {tail}"
             ) from exc
         if "RESOURCE_EXHAUSTED" in stderr:
             raise QuotaExhaustedError(
@@ -54,9 +57,8 @@ def run_analysis(ticker, run_date, timeout_seconds=1800):
             ) from exc
         # CalledProcessError 의 str()은 "exit status 1" 뿐이라 텔레그램 알림만으로
         # 원인을 알 수 없었다 -- 컨테이너 stderr 끝부분(보통 예외 메시지)을 붙인다.
-        tail = " | ".join(line.strip() for line in stderr.strip().splitlines()[-3:])
         raise RuntimeError(
-            f"{ticker} 분석 컨테이너 실패 (exit {exc.returncode}): {tail[-500:]}"
+            f"{ticker} 분석 컨테이너 실패 (exit {exc.returncode}): {tail}"
         ) from exc
     for line in reversed(result.stdout.strip().splitlines()):
         line = line.strip()

@@ -200,12 +200,8 @@ def run(dry_run):
         for ticker in config.watchlist:
             try:
                 action, reasoning, raw_decision = run_analysis(ticker, run_date)
-            except FallbackExhaustedError:
-                send_telegram_message(
-                    config,
-                    f"[{run_date}] {ticker} 분석 실패 — Gemini 한도 초과 + Claude/groq 폴백도 모두 실패"
-                    " (Gemini 한도가 내일 리셋돼도 재발 가능, 폴백 자체 점검 필요)",
-                )
+            except FallbackExhaustedError as exc:
+                send_telegram_message(config, f"[{run_date}] {ticker} 분석 실패 — {exc}")
                 continue
             except QuotaExhaustedError:
                 send_telegram_message(
