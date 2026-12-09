@@ -1,13 +1,13 @@
-"""분석 봇용 시장 데이터 덤프 -> data/market/<YYYY-MM-DD>.json
+"""분석 봇용 시장 데이터 덤프 (yfinance). Toss 계좌 정보와 비밀값(.env)은 쓰지 않는다.
 
-watchlist 종목의 최근 OHLCV, 기술지표(SMA20/50/200, RSI14, MACD 12/26/9),
-최근 뉴스 헤드라인, 레짐용 QQQ SMA + VIX 를 yfinance 로 받아 쓴다.
-Toss 계좌 정보와 비밀값(.env)은 읽지도 쓰지도 않는다.
-
-    E:\\MyProject\\venv\\Scripts\\python.exe scripts\\dump_market_data.py [YYYY-MM-DD]
-(저장소 루트에서 실행. 날짜 생략 시 오늘 로컬 날짜)
+1) 후보 선정: 보유 종목(data/holdings/latest.json) + universe 전체의 종가/지표 요약
+       python scripts/dump_market_data.py --candidates   -> data/market/<date>-candidates.json
+2) 상세 분석: 고른 종목만 OHLCV 30일, 지표(SMA20/50/200, RSI14, MACD, 52주 고저), 뉴스 헤드라인
+       python scripts/dump_market_data.py AVGO MSFT ...  -> data/market/<date>.json
+둘 다 레짐용 QQQ SMA + VIX 를 붙인다. 저장소 루트에서 실행, --date 생략 시 오늘 로컬 날짜.
 """
 
+import argparse
 import json
 import os
 import sys
@@ -21,8 +21,8 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
 sys.path.insert(0, ".")
-from orchestrator.config import _active_extra_watchlist
 from orchestrator.regime import fetch_regime_data
+from orchestrator.signal_file import HOLDINGS_PATH, read_universe, recent_tickers
 
 OHLCV_DAYS = 30
 NEWS_LIMIT = 10
@@ -87,30 +87,69 @@ def ticker_data(symbol):
     return {"data_as_of": ohlcv[-1]["date"], "ohlcv": ohlcv, "indicators": indicators(hist["Close"]), "news": news}
 
 
+def candidates(symbols):
+    """후보 선정용 요약: 한 번에 일괄 다운로드, 종목별 최근 종가 + 지표만 (OHLCV/뉴스 없음)."""
+    closes = yf.download(sorted(symbols), period="400d", auto_adjust=True, progress=False)["Close"]
+    out = {}
+    for symbol in sorted(symbols):
+        close = closes[symbol].dropna() if symbol in closes else None
+        if close is None or close.empty:
+            out[symbol] = {"error": "시세 없음"}
+            continue
+        out[symbol] = {"data_as_of": close.index[-1].date().isoformat(),
+                       "close": round(float(close.iloc[-1]), 4), "indicators": indicators(close)}
+    return out
+
+
+def read_held():
+    try:
+        with open(HOLDINGS_PATH, encoding="utf-8") as f:
+            return json.load(f)["tickers"]
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"[dump] 보유 종목 파일을 읽지 못함 ({HOLDINGS_PATH}): {exc}", file=sys.stderr)
+        return []
+
+
 def main():
-    run_date = sys.argv[1] if len(sys.argv) > 1 else date.today().isoformat()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("tickers", nargs="*", help="상세 덤프할 티커 (OHLCV/지표/뉴스)")
+    parser.add_argument("--candidates", action="store_true",
+                        help="보유 종목 + universe 전체 요약 덤프 -> <date>-candidates.json")
+    parser.add_argument("--date", default=date.today().isoformat())
+    args = parser.parse_args()
+    if bool(args.tickers) == args.candidates:
+        parser.error("티커 목록 또는 --candidates 중 하나만 주세요")
+
     with open("config.yaml", encoding="utf-8") as f:
         raw = yaml.safe_load(f)
-    watchlist = raw["watchlist"] + _active_extra_watchlist(raw, run_date)
     rs = raw.get("regime_switch") or {}
+    analysis = raw.get("analysis") or {}
+    doc = {"run_date": args.date, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
-    tickers = {}
-    for symbol in watchlist:
-        try:
-            tickers[symbol] = ticker_data(symbol)
-        except Exception as exc:
-            tickers[symbol] = {"error": str(exc)}
-            print(f"[dump] {symbol} 실패: {exc}", file=sys.stderr)
+    if args.candidates:
+        held = read_held()
+        universe = read_universe(analysis.get("universe_file", "universe.txt"))
+        days = analysis.get("recent_days", 5)
+        doc["held"] = held
+        doc["rotating_slots"] = analysis.get("rotating_slots")
+        doc["recently_analyzed"] = sorted(recent_tickers(args.date, days) - set(held))
+        doc["tickers"] = tickers = candidates(set(held) | universe)
+        name = f"{args.date}-candidates.json"
+    else:
+        tickers = {}
+        for symbol in args.tickers:
+            try:
+                tickers[symbol] = ticker_data(symbol)
+            except Exception as exc:
+                tickers[symbol] = {"error": str(exc)}
+                print(f"[dump] {symbol} 실패: {exc}", file=sys.stderr)
+        doc["tickers"] = tickers
+        name = f"{args.date}.json"
 
     regime = fetch_regime_data(rs.get("proxy_ticker", "QQQ"), rs.get("sma_long", 200), rs.get("sma_short", 50))
-    doc = {
-        "run_date": run_date,
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "tickers": tickers,
-        "regime": None if regime is None else {"proxy_ticker": rs.get("proxy_ticker", "QQQ"), **vars(regime)},
-    }
+    doc["regime"] = None if regime is None else {"proxy_ticker": rs.get("proxy_ticker", "QQQ"), **vars(regime)}
     os.makedirs(os.path.join("data", "market"), exist_ok=True)
-    path = os.path.join("data", "market", f"{run_date}.json")
+    path = os.path.join("data", "market", name)
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, indent=1)
     os.replace(path + ".tmp", path)

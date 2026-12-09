@@ -19,6 +19,10 @@ schedule:
 analysis:
   source: file    # file: 봇이 쓴 data/signals/<YYYY-MM-DD>.json 사용 (docs/signals-schema.md)
                   # api: TradingAgents 도커 컨테이너로 분석 (롤백용, LLM API 비용 발생)
+  # file 모드 분석 대상 = 보유 종목 전부 + 봇이 고른 비보유 종목 (watchlist 대신)
+  universe_file: universe.txt   # 비보유 종목 후보 범위 (기본 Nasdaq-100 ∪ S&P 500)
+  rotating_slots: 3             # 비보유 종목 수 상한 -- 넘으면 신호 파일 전체 거부
+  recent_days: 5                # 최근 5일(달력일) 안에 분석한 비보유 종목은 봇이 다시 고르지 않는다
 
 approval:
   enabled: false

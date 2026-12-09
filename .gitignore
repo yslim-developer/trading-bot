@@ -7,3 +7,4 @@ logs/*.log
 STOP
 data/market/
 data/signals/
+data/holdings/
