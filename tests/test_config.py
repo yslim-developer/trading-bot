@@ -46,6 +46,7 @@ def test_load_config_parses_yaml_and_env(tmp_path, monkeypatch):
     assert config.healthcheck_ping_url == ""
     assert config.approval_enabled is False
     assert config.approval_timeout_minutes == 20
+    assert config.analysis_source == "file"
 
 
 def test_load_config_reads_optional_healthcheck_url_when_set(tmp_path, monkeypatch):

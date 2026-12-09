@@ -34,6 +34,10 @@ class AppConfig:
     approval_timeout_minutes: int
     regime_switch: RegimeSwitchConfig
     trade_time_et: str = ""  # "HH:MM" 미국 동부 -- 빈 값이면 기다리지 않음
+    analysis_source: str = "file"  # file: data/signals/<date>.json, api: TradingAgents 컨테이너(롤백용)
+    universe_file: str = "universe.txt"  # file 모드 비보유 회전 종목 후보 범위
+    rotating_slots: int | None = None  # 비보유 종목 수 상한. None 이면 max(3, watchlist 수 - 보유 수)
+    recent_days: int = 5  # 최근 N일 안에 분석한 비보유 종목 재선정 시 경고
 
 
 def _active_extra_watchlist(raw, today):
@@ -59,6 +63,11 @@ def load_config(config_path="config.yaml", env_path=".env", today=None):
 
     approval = raw.get("approval", {})
 
+    analysis = raw.get("analysis") or {}
+    analysis_source = analysis.get("source", "file")
+    if analysis_source not in ("file", "api"):
+        raise ValueError(f"analysis.source 는 file 또는 api: {analysis_source!r}")
+
     regime_switch_raw = raw.get("regime_switch", {})
     known = {f.name for f in fields(RegimeSwitchConfig)}
     regime_switch = RegimeSwitchConfig(
@@ -78,4 +87,8 @@ def load_config(config_path="config.yaml", env_path=".env", today=None):
         approval_timeout_minutes=approval.get("timeout_minutes", 20),
         regime_switch=regime_switch,
         trade_time_et=raw["schedule"].get("trade_time_et", ""),
+        analysis_source=analysis_source,
+        universe_file=analysis.get("universe_file", "universe.txt"),
+        rotating_slots=analysis.get("rotating_slots"),
+        recent_days=analysis.get("recent_days", 5),
     )

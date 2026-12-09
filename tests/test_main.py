@@ -33,6 +33,7 @@ def make_config():
         approval_enabled=False,
         approval_timeout_minutes=20,
         regime_switch=RegimeSwitchConfig(enabled=False),
+        analysis_source="api",
     )
 
 
@@ -814,3 +815,61 @@ def test_wait_until_trade_time_sleeps_until_target_only_if_in_future(monkeypatch
     main_module._wait_until_trade_time(config)
 
     assert slept == [2 * 3600]
+
+
+def _file_mode(monkeypatch, tmp_path, signals):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    cfg = make_config()
+    cfg.analysis_source = "file"
+    cfg.universe_file = str(tmp_path / "universe.txt")
+    cfg.rotating_slots = None  # -> max(3, 2 - 1) = 3
+    cfg.recent_days = 5
+    (tmp_path / "universe.txt").write_text("AAPL\nMSFT\nAMD\nTSLA\n", encoding="utf-8")
+    monkeypatch.setattr(main_module, "load_config", lambda: cfg)
+    monkeypatch.setattr(
+        main_module, "run_analysis",
+        lambda *a: (_ for _ in ()).throw(AssertionError("file 모드에서 API 호출 금지")),
+    )
+    toss = FakeTossClient()  # 보유: NVTS
+    monkeypatch.setattr(main_module, "TossClient", lambda *a, **k: toss)
+    messages = []
+    monkeypatch.setattr(main_module, "send_telegram_message", lambda config, text: messages.append(text))
+
+    now = datetime.now(timezone.utc)
+    run_date = main_module.date.today().isoformat()
+    (tmp_path / "data" / "signals").mkdir(parents=True)
+    (tmp_path / "data" / "signals" / f"{run_date}.json").write_text(json.dumps({
+        "schema_version": 1, "run_date": run_date,
+        "generated_at": now.isoformat(), "valid_until": (now + timedelta(hours=1)).isoformat(),
+        "signals": signals,
+    }), encoding="utf-8")
+
+    main_module.run(dry_run=False)
+    return toss, messages
+
+
+def test_file_mode_analyzes_held_plus_rotating_and_writes_holdings(monkeypatch, tmp_path):
+    import json
+
+    toss, messages = _file_mode(monkeypatch, tmp_path, [
+        {"ticker": "AAPL", "action": "BUY", "rating": "Buy", "reasoning": "r"},
+        {"ticker": "ZZZZ", "action": "BUY", "rating": "Buy"},  # universe 밖
+    ])
+
+    assert toss.orders == [("BUY", "AAPL", 950.0)]
+    warning = next(m for m in messages if "신호 파일 경고" in m)
+    assert "ZZZZ" in warning and "NVTS" in warning and "HOLD" in warning
+    assert any("NVTS HOLD" in m for m in messages)  # 보유 종목은 HOLD 로 요약에 남는다
+    holdings = json.loads((tmp_path / "data" / "holdings" / "latest.json").read_text(encoding="utf-8"))
+    assert holdings["tickers"] == ["NVTS"] and "as_of" in holdings
+
+
+def test_file_mode_rejects_whole_file_over_rotating_cap(monkeypatch, tmp_path):
+    toss, messages = _file_mode(monkeypatch, tmp_path, [
+        {"ticker": t, "action": "BUY", "rating": "Buy"} for t in ("AAPL", "MSFT", "AMD", "TSLA")
+    ])
+
+    assert toss.orders == []
+    assert any("신호 파일 거부" in m and "상한 3" in m for m in messages)

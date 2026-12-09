@@ -5,3 +5,6 @@ __pycache__/
 data/*.db
 logs/*.log
 STOP
+data/market/
+data/signals/
+data/holdings/

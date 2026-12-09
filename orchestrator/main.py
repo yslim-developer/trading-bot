@@ -12,6 +12,13 @@ from orchestrator.notifier import (
 )
 from orchestrator import regime as regime_module
 from orchestrator.risk_engine import AccountState, Decision, evaluate_decisions
+from orchestrator.signal_file import (
+    SignalFileError,
+    held_symbols,
+    load_day_signals,
+    read_universe,
+    write_holdings,
+)
 from orchestrator.state import (
     count_consecutive_signal,
     get_current_regime,
@@ -48,6 +55,27 @@ def _wait_until_trade_time(config):
     delay = (now.replace(hour=hour, minute=minute, second=0, microsecond=0) - now).total_seconds()
     if 0 < delay < 8 * 3600:
         time.sleep(delay)
+
+
+def _signal_file_plan(config, run_date, held):
+    """file 모드: (분석 대상 티커 목록, analyze 함수). 파일 거부면 대상 없음 + 경고."""
+    slots = config.rotating_slots
+    if slots is None:
+        slots = max(3, len(config.watchlist) - len(held))
+    try:
+        signals, warnings = load_day_signals(
+            run_date, held, read_universe(config.universe_file), slots, config.recent_days
+        )
+    except (SignalFileError, OSError) as exc:
+        print(f"[signal-file] 거부: {exc}", flush=True)
+        send_telegram_message(config, f"[{run_date}] 신호 파일 거부 -- 오늘 매매 없음: {exc}")
+        return [], None
+    if warnings:
+        print("[signal-file] " + " | ".join(warnings), flush=True)
+        send_telegram_message(
+            config, f"[{run_date}] 신호 파일 경고\n" + "\n".join(f"- {w}" for w in warnings)
+        )
+    return list(signals), lambda ticker, _run_date: signals[ticker]
 
 
 def _process_order(conn, toss, run_date, r, execute, summary_lines):
@@ -187,7 +215,8 @@ def run(dry_run):
             return
 
         account = toss.get_account_state(config.watchlist)
-        record_holdings(conn, run_date, toss.get_holdings())
+        start_holdings = toss.get_holdings()
+        record_holdings(conn, run_date, start_holdings)
 
         if config.regime_switch.enabled:
             if _handle_regime(conn, toss, config, run_date, account, dry_run):
@@ -196,10 +225,14 @@ def run(dry_run):
                     mark_run_completed(conn, run_date)
                 return
 
+        if config.analysis_source == "api":
+            tickers, analyze = config.watchlist, run_analysis
+        else:
+            tickers, analyze = _signal_file_plan(config, run_date, held_symbols(start_holdings))
         decisions = []
-        for ticker in config.watchlist:
+        for ticker in tickers:
             try:
-                action, reasoning, raw_decision = run_analysis(ticker, run_date)
+                action, reasoning, raw_decision = analyze(ticker, run_date)
             except FallbackExhaustedError as exc:
                 send_telegram_message(config, f"[{run_date}] {ticker} 분석 실패 — {exc}")
                 continue
@@ -222,7 +255,7 @@ def run(dry_run):
         # 분석은 장 시작 전에 미리 돌리고, 매매는 trade_time_et(장 시작 직후)에 한다.
         _wait_until_trade_time(config)
         # 장 시작 후 종목별 당일 손익률로 서킷브레이커를 판단 (evaluate_decisions)
-        account = toss.get_account_state(config.watchlist)
+        account = toss.get_account_state(tickers)
 
         # 매도를 먼저 내고, 그 뒤 USD 현금으로 매수를 배분한다 (매도 대금도 매수에 쓰기 위해).
         sell_side = [d for d in decisions if d.action != "BUY"]
@@ -284,6 +317,10 @@ def run(dry_run):
                 _process_order(conn, toss, run_date, r, execute, summary_lines)
 
         send_telegram_message(config, "\n".join(summary_lines))
+        try:  # 봇이 다음 날 분석 대상을 정할 때 읽는다 (티커만)
+            write_holdings(held_symbols(toss.get_holdings()))
+        except Exception as exc:
+            send_telegram_message(config, f"[{run_date}] 보유 종목 파일 저장 실패: {exc}")
         ping_healthcheck(config)
         if approval_granted:
             mark_run_completed(conn, run_date)
