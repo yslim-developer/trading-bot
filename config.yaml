@@ -16,6 +16,10 @@ schedule:
   run_time_kst: "22:30"     # 분석 시작 (한국시간 고정) -- 작업 스케줄러 트리거 시각
   trade_time_et: "09:31"    # 미국 동부 09:31(KST 23:31, EDT 땐 22:31)까지 기다렸다가 매매. 이미 지났으면 분석 끝나는 즉시 매매
 
+analysis:
+  source: file    # file: 봇이 쓴 data/signals/<YYYY-MM-DD>.json 사용 (docs/signals-schema.md)
+                  # api: TradingAgents 도커 컨테이너로 분석 (롤백용, LLM API 비용 발생)
+
 approval:
   enabled: false
   timeout_minutes: 20

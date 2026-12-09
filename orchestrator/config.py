@@ -34,6 +34,7 @@ class AppConfig:
     approval_timeout_minutes: int
     regime_switch: RegimeSwitchConfig
     trade_time_et: str = ""  # "HH:MM" 미국 동부 -- 빈 값이면 기다리지 않음
+    analysis_source: str = "file"  # file: data/signals/<date>.json, api: TradingAgents 컨테이너(롤백용)
 
 
 def _active_extra_watchlist(raw, today):
@@ -59,6 +60,10 @@ def load_config(config_path="config.yaml", env_path=".env", today=None):
 
     approval = raw.get("approval", {})
 
+    analysis_source = (raw.get("analysis") or {}).get("source", "file")
+    if analysis_source not in ("file", "api"):
+        raise ValueError(f"analysis.source 는 file 또는 api: {analysis_source!r}")
+
     regime_switch_raw = raw.get("regime_switch", {})
     known = {f.name for f in fields(RegimeSwitchConfig)}
     regime_switch = RegimeSwitchConfig(
@@ -78,4 +83,5 @@ def load_config(config_path="config.yaml", env_path=".env", today=None):
         approval_timeout_minutes=approval.get("timeout_minutes", 20),
         regime_switch=regime_switch,
         trade_time_et=raw["schedule"].get("trade_time_et", ""),
+        analysis_source=analysis_source,
     )

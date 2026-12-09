@@ -12,6 +12,7 @@ from orchestrator.notifier import (
 )
 from orchestrator import regime as regime_module
 from orchestrator.risk_engine import AccountState, Decision, evaluate_decisions
+from orchestrator.signal_file import read_signal
 from orchestrator.state import (
     count_consecutive_signal,
     get_current_regime,
@@ -196,10 +197,11 @@ def run(dry_run):
                     mark_run_completed(conn, run_date)
                 return
 
+        analyze = run_analysis if config.analysis_source == "api" else read_signal
         decisions = []
         for ticker in config.watchlist:
             try:
-                action, reasoning, raw_decision = run_analysis(ticker, run_date)
+                action, reasoning, raw_decision = analyze(ticker, run_date)
             except FallbackExhaustedError as exc:
                 send_telegram_message(config, f"[{run_date}] {ticker} 분석 실패 — {exc}")
                 continue

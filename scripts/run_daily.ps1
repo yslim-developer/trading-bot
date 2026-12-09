@@ -13,6 +13,9 @@ Get-ChildItem -Path "logs" -Filter "run-*.log" |
 
 # run_analysis.py/decision_mapping.py 는 이미지에 구워져 있으므로(docker/Dockerfile)
 # 매 실행 전 빌드해 최신 스크립트를 반영한다 (변경 없으면 캐시로 수 초).
-docker compose build -q *>> $logFile
+# config.yaml analysis.source: api 일 때만 필요 -- file 모드(기본)는 도커를 쓰지 않는다.
+if ((Get-Content "config.yaml" -Raw) -match '(?m)^analysis:\s*\r?\n\s+source:\s*api\b') {
+    docker compose build -q *>> $logFile
+}
 
 & ".\venv\Scripts\python.exe" "-m" "orchestrator.main" *>> $logFile

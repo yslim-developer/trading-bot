@@ -33,6 +33,7 @@ def make_config():
         approval_enabled=False,
         approval_timeout_minutes=20,
         regime_switch=RegimeSwitchConfig(enabled=False),
+        analysis_source="api",
     )
 
 
@@ -814,3 +815,34 @@ def test_wait_until_trade_time_sleeps_until_target_only_if_in_future(monkeypatch
     main_module._wait_until_trade_time(config)
 
     assert slept == [2 * 3600]
+
+
+def test_file_mode_trades_signal_file_and_warns_on_missing_ticker(monkeypatch, tmp_path):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    cfg = make_config()
+    cfg.analysis_source = "file"
+    monkeypatch.setattr(main_module, "load_config", lambda: cfg)
+    monkeypatch.setattr(
+        main_module, "run_analysis",
+        lambda *a: (_ for _ in ()).throw(AssertionError("file 모드에서 API 호출 금지")),
+    )
+    toss = FakeTossClient()
+    monkeypatch.setattr(main_module, "TossClient", lambda *a, **k: toss)
+    messages = []
+    monkeypatch.setattr(main_module, "send_telegram_message", lambda config, text: messages.append(text))
+
+    now = datetime.now(timezone.utc)
+    run_date = main_module.date.today().isoformat()
+    (tmp_path / "data" / "signals").mkdir(parents=True)
+    (tmp_path / "data" / "signals" / f"{run_date}.json").write_text(json.dumps({
+        "schema_version": 1, "run_date": run_date,
+        "generated_at": now.isoformat(), "valid_until": (now + timedelta(hours=1)).isoformat(),
+        "signals": [{"ticker": "AAPL", "action": "BUY", "rating": "Buy", "reasoning": "r"}],
+    }), encoding="utf-8")
+
+    main_module.run(dry_run=False)
+
+    assert toss.orders == [("BUY", "AAPL", 950.0)]
+    assert any("MSFT 분석 실패" in m and "신호가 파일에 없습니다" in m for m in messages)
