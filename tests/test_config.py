@@ -138,6 +138,8 @@ def test_regime_switch_defaults_when_absent(tmp_path, monkeypatch):
     assert config.regime_switch.inverse_ticker == "PSQ"
     assert config.regime_switch.confirm_days == 2
     assert config.regime_switch.max_deploy_pct == 90.0
+    assert (config.close_trade_time_et, config.close_cutoff_et, config.close_block_open_traded) == (
+        "15:45", "15:55", True)
 
 
 def test_regime_switch_parsed_from_yaml(tmp_path, monkeypatch):
@@ -160,6 +162,32 @@ def test_regime_switch_parsed_from_yaml(tmp_path, monkeypatch):
     assert config.regime_switch.vix_threshold == 30.0
     assert config.regime_switch.confirm_days == 3
     assert config.regime_switch.inverse_ticker == "PSQ"  # 미지정 필드는 기본값
+
+
+def test_close_session_parsed_from_yaml(tmp_path, monkeypatch):
+    for k in ("TOSS_CLIENT_ID", "TOSS_CLIENT_SECRET", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
+        monkeypatch.setenv(k, "x")
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(
+        "watchlist: [AAPL]\n"
+        "risk_limits: {buy_cash_ratio: 0.95, max_position_pct: 40, "
+        "daily_loss_circuit_pct: -3.0, max_concurrent_positions: 5}\n"
+        "schedule: {run_time_kst: '22:40', close_session: {trade_time_et: '15:30', cutoff_et: '15:50', "
+        "block_tickers_traded_in_open: false}}\n",
+        encoding="utf-8",
+    )
+    config = load_config(config_path=str(cfg_file), env_path=str(tmp_path / ".env"))
+    assert (config.close_trade_time_et, config.close_cutoff_et, config.close_block_open_traded) == (
+        "15:30", "15:50", False)
+
+
+def test_repo_config_close_session_defaults():
+    import yaml
+    raw = yaml.safe_load(open("config.yaml", encoding="utf-8"))
+    assert raw["schedule"]["close_session"] == {
+        "run_time_kst": "04:30", "trade_time_et": "15:45", "cutoff_et": "15:55",
+        "block_tickers_traded_in_open": True,
+    }
 
 
 def test_extra_watchlist_applies_only_through_until_date(tmp_path):

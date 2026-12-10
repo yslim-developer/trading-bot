@@ -15,6 +15,11 @@ risk_limits:
 schedule:
   run_time_kst: "22:30"     # 분석 시작 (한국시간 고정) -- 작업 스케줄러 트리거 시각
   trade_time_et: "09:31"    # 미국 동부 09:31(KST 23:31, EDT 땐 22:31)까지 기다렸다가 매매. 이미 지났으면 분석 끝나는 즉시 매매
+  close_session:            # 마감 전 2차 세션: scripts/run_daily.ps1 -Session close (file 모드 전용)
+    run_time_kst: "04:30"   # 작업 스케줄러 트리거 (화~토 KST = 미국 월~금). ET 14:30(EST) / 15:30(EDT)
+    trade_time_et: "15:45"  # 이 시각까지 기다렸다가 매매 = KST 05:45(EST) / 04:45(EDT)
+    cutoff_et: "15:55"      # 이 시각 이후 또는 정규장 끝 5분 전(반일장 포함) 이후엔 주문 안 냄
+    block_tickers_traded_in_open: true   # 오전 세션에 주문 나간 종목은 마감 전엔 매수/매도 안 함 (과매수·당일 왕복 방지)
 
 analysis:
   source: file    # file: 봇이 쓴 data/signals/<YYYY-MM-DD>.json 사용 (docs/signals-schema.md)

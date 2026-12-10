@@ -151,3 +151,61 @@ def test_read_universe_skips_comments(tmp_path):
 def test_repo_universe_file_is_nasdaq100_plus_sp500():
     universe = read_universe("universe.txt")
     assert 500 <= len(universe) <= 560 and {"AAPL", "NVDA", "SHOP", "JPM", "LLY", "BRK-B"} <= universe
+
+
+# --- 마감 전 세션 (<date>-close.json) ---
+CLOSE_NOW = datetime(2026, 12, 9, 20, 30, tzinfo=timezone.utc)  # 15:30 EST
+
+
+def close_doc(**overrides):
+    return doc(**{"session": "close", "generated_at": "2026-12-09T19:00:00Z",
+                  "valid_until": "2026-12-09T20:50:00Z", **overrides})
+
+
+def load_close(tmp_path, now=CLOSE_NOW):
+    return load_day_signals("2026-12-09", HELD, UNIVERSE, 3, 5, signals_dir=str(tmp_path), now=now,
+                            session="close")
+
+
+def test_close_session_reads_its_own_file(tmp_path):
+    write(tmp_path, doc())  # 오전 파일만 있으면 마감 전 세션은 파일 없음
+    with pytest.raises(SignalFileError, match="2026-12-09-close.json"):
+        load_close(tmp_path)
+    write(tmp_path, close_doc(signals=[sig("AVGO", "SELL", "Sell")]), name="2026-12-09-close.json")
+    signals, _ = load_close(tmp_path)
+    assert signals["AVGO"][0] == "SELL"
+    assert load(tmp_path)[0]["AVGO"][0] == "BUY"  # 오전 세션은 그대로 기존 파일
+
+
+@pytest.mark.parametrize("content, reason", [
+    (close_doc(session="open"), "session"),
+    (doc(generated_at="2026-12-09T19:00:00Z", valid_until="2026-12-09T20:50:00Z"), "session"),  # session 누락
+    (close_doc(generated_at="2026-12-09T14:00:00Z"), "09:30 ET"),  # 09:00 EST, 장 시작 전 데이터
+    (close_doc(generated_at="2026-12-09T17:00:00Z"), "오래됨"),  # 3시간 초과
+    (close_doc(valid_until="2026-12-09T20:00:00Z"), "valid_until"),
+])
+def test_close_file_session_and_freshness_checks(tmp_path, content, reason):
+    write(tmp_path, content, name="2026-12-09-close.json")
+    with pytest.raises(SignalFileError, match=reason):
+        load_close(tmp_path)
+
+
+def test_open_file_with_close_session_tag_is_rejected(tmp_path):
+    write(tmp_path, doc(session="close"))
+    with pytest.raises(SignalFileError, match="session"):
+        load(tmp_path)
+
+
+def test_close_session_market_open_uses_edt_in_summer(tmp_path):
+    # EDT 09:30 = 13:30Z. 13:40Z 생성은 장중이라 통과, 같은 시각이 EST 였다면 장 시작 전.
+    write(tmp_path, close_doc(run_date="2026-07-09", generated_at="2026-07-09T13:40:00Z",
+                              valid_until="2026-07-09T19:50:00Z"), name="2026-07-09-close.json")
+    signals, _ = load_day_signals("2026-07-09", HELD, UNIVERSE, 3, signals_dir=str(tmp_path),
+                                  now=datetime(2026, 7, 9, 15, 0, tzinfo=timezone.utc), session="close")
+    assert "AVGO" in signals
+
+
+def test_recent_tickers_includes_previous_close_files(tmp_path):
+    write(tmp_path, doc(signals=[sig("AMD")]), name="2026-12-08-close.json")
+    write(tmp_path, doc(signals=[sig("TSLA")]), name="2026-12-09-close.json")  # 당일은 제외
+    assert recent_tickers("2026-12-09", 5, str(tmp_path)) == {"AMD"}

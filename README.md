@@ -85,6 +85,28 @@ python -m orchestrator.main --dry-run
 python -m orchestrator.main
 ```
 
+## 마감 전 2차 세션 (`--session close`)
+
+오전 세션(KST 22:30 트리거, 09:31 ET 매매)과 별도로, 장 마감 전 15:45 ET(KST 05:45 EST / 04:45 EDT)에 한 번 더
+매매한다. 신호 파일은 `data/signals/<미국 거래일>-close.json`, 봇 절차·검증 규칙은 `docs/signals-schema.md`.
+설정은 `config.yaml` 의 `schedule.close_session`. 실행:
+
+```powershell
+python -m orchestrator.main --session close --dry-run   # 처음 며칠은 드라이런
+powershell -NoProfile -ExecutionPolicy Bypass -File E:\MyProject\scripts\run_daily.ps1 -Session close
+```
+
+작업 스케줄러 등록 (화~토 KST 04:30 = 미국 월~금 14:30 EST / 15:30 EDT, 절전 해제):
+
+```powershell
+$a = New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -ExecutionPolicy Bypass -File E:\MyProject\scripts\run_daily.ps1 -Session close'
+$t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Tuesday,Wednesday,Thursday,Friday,Saturday -At 04:30
+$s = New-ScheduledTaskSettingsSet -WakeToRun -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+Register-ScheduledTask -TaskName 'TradingAgent-Close' -Action $a -Trigger $t -Settings $s
+```
+
+늦게 시작돼도(StartWhenAvailable) 정규장 마감 5분 전/`cutoff_et` 이후면 주문 없이 끝난다.
+
 ## 킬스위치
 
 `E:\MyProject\STOP` 파일을 만들면 다음 실행부터 즉시 분석·주문을 건너뛴다. 파일을 지우면 재개.

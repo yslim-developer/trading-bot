@@ -1,6 +1,7 @@
 """파일 기반 분석 신호 (config analysis.source: file).
 
-외부(Orca 트레이딩 봇)가 data/signals/<YYYY-MM-DD>.json 을 쓰고, orchestrator 는
+외부(Orca 트레이딩 봇)가 data/signals/<YYYY-MM-DD>.json(오전 세션) 또는
+data/signals/<YYYY-MM-DD>-close.json(마감 전 세션)을 쓰고, orchestrator 는
 load_day_signals 로 그날 분석 대상과 종목별 (action, reasoning, raw_decision) 를 얻는다.
 분석 대상 = 보유 종목 전부 + 봇이 고른 비보유(회전) 종목. 스키마/규칙: docs/signals-schema.md
 
@@ -12,14 +13,19 @@ load_day_signals 로 그날 분석 대상과 종목별 (action, reasoning, raw_d
 import hashlib
 import json
 import os
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from orchestrator.decision_mapping import normalize_decision
 
 SCHEMA_VERSION = 1
 SIGNALS_DIR = os.path.join("data", "signals")
 HOLDINGS_PATH = os.path.join("data", "holdings", "latest.json")
-MAX_AGE = timedelta(hours=12)
+# 세션별 파일 접미사와 generated_at 최대 나이. close 는 장중 데이터로 만든 파일만 받는다.
+SESSION_SUFFIX = {"open": "", "close": "-close"}
+MAX_AGE = {"open": timedelta(hours=12), "close": timedelta(hours=3)}
+US_OPEN = time(9, 30)
+ET = ZoneInfo("America/New_York")
 ACTIONS = {"BUY", "SELL", "HOLD"}
 RATINGS = {"buy", "overweight", "hold", "underweight", "sell"}
 MISSING_HELD = ("HOLD", "신호 누락 -- 보유 유지(HOLD)", "Hold")
@@ -50,17 +56,21 @@ def read_universe(path):
         return {line.split("#")[0].strip() for line in f} - {""}
 
 
+def signal_path(run_date, session="open", signals_dir=SIGNALS_DIR):
+    return os.path.join(signals_dir, f"{run_date}{SESSION_SUFFIX[session]}.json")
+
+
 def recent_tickers(run_date, days, signals_dir=SIGNALS_DIR):
-    """run_date 이전 days 일(달력일)의 신호 파일에 나온 티커 집합. 깨진 파일은 무시."""
+    """run_date 이전 days 일(달력일)의 신호 파일(두 세션 모두)에 나온 티커 집합. 깨진 파일은 무시."""
     d0 = date.fromisoformat(run_date)
     out = set()
     for i in range(1, days + 1):
-        path = os.path.join(signals_dir, f"{d0 - timedelta(days=i)}.json")
-        try:
-            with open(path, encoding="utf-8") as f:
-                out |= {s["ticker"] for s in json.load(f)["signals"]}
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
+        for session in SESSION_SUFFIX:
+            try:
+                with open(signal_path(str(d0 - timedelta(days=i)), session, signals_dir), encoding="utf-8") as f:
+                    out |= {s["ticker"] for s in json.load(f)["signals"]}
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
     return out
 
 
@@ -74,8 +84,8 @@ def _parse_ts(value, field):
     return ts
 
 
-def _load_doc(run_date, signals_dir, now):
-    path = os.path.join(signals_dir, f"{run_date}.json")
+def _load_doc(run_date, signals_dir, now, session="open"):
+    path = signal_path(run_date, session, signals_dir)
     try:
         with open(path, "rb") as f:
             blob = f.read()
@@ -92,10 +102,17 @@ def _load_doc(run_date, signals_dir, now):
         raise SignalFileError(f"schema_version 불일치: {doc.get('schema_version')!r} (기대 {SCHEMA_VERSION})")
     if doc.get("run_date") != run_date:
         raise SignalFileError(f"run_date 불일치: {doc.get('run_date')!r} (오늘 {run_date})")
+    if doc.get("session", "open") != session:
+        raise SignalFileError(f"session 불일치: {doc.get('session')!r} (기대 {session!r})")
     if now > _parse_ts(doc.get("valid_until"), "valid_until"):
         raise SignalFileError(f"valid_until 지남: {doc.get('valid_until')}")
-    if now - _parse_ts(doc.get("generated_at"), "generated_at") > MAX_AGE:
-        raise SignalFileError(f"generated_at 이 {MAX_AGE} 보다 오래됨: {doc.get('generated_at')}")
+    generated = _parse_ts(doc.get("generated_at"), "generated_at")
+    if session == "close" and generated < datetime.combine(date.fromisoformat(run_date), US_OPEN, ET):
+        raise SignalFileError(
+            f"마감 전 신호는 {run_date} 09:30 ET 이후 장중 데이터로 만들어야 함: {doc.get('generated_at')}"
+        )
+    if now - generated > MAX_AGE[session]:
+        raise SignalFileError(f"generated_at 이 {MAX_AGE[session]} 보다 오래됨: {doc.get('generated_at')}")
     if not isinstance(doc.get("signals"), list):
         raise SignalFileError("signals 가 리스트가 아닙니다")
     return doc
@@ -114,9 +131,11 @@ def _parse_entry(ticker, sig):
 
 
 def load_day_signals(run_date, held, universe, max_rotating, recent_days=5,
-                     signals_dir=SIGNALS_DIR, now=None):
-    """-> ({ticker: (action, reasoning, raw_decision)}, [경고 문자열]). 보유 종목이 먼저 온다."""
-    doc = _load_doc(run_date, signals_dir, now or datetime.now(timezone.utc))
+                     signals_dir=SIGNALS_DIR, now=None, session="open"):
+    """-> ({ticker: (action, reasoning, raw_decision)}, [경고 문자열]). 보유 종목이 먼저 온다.
+
+    run_date 는 두 세션 모두 같은 미국 거래일 (close 세션은 KST 로 다음날 새벽에 돈다)."""
+    doc = _load_doc(run_date, signals_dir, now or datetime.now(timezone.utc), session)
     held = set(held)
     by_ticker = {}
     warnings = []
