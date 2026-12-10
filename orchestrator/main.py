@@ -1,7 +1,7 @@
 import argparse
 import os
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from orchestrator.config import load_config
@@ -11,8 +11,9 @@ from orchestrator.notifier import (
     wait_for_telegram_reply,
 )
 from orchestrator import regime as regime_module
-from orchestrator.risk_engine import AccountState, Decision, evaluate_decisions
+from orchestrator.risk_engine import AccountState, Decision, RiskDecision, evaluate_decisions
 from orchestrator.signal_file import (
+    SESSION_SUFFIX,
     SignalFileError,
     held_symbols,
     load_day_signals,
@@ -28,6 +29,7 @@ from orchestrator.state import (
     mark_order_placed_with_retry,
     mark_run_completed,
     mark_run_started,
+    placed_tickers,
     record_holdings,
     record_order,
     record_regime_signal,
@@ -42,38 +44,57 @@ from orchestrator.trading_agents_client import (
 STOP_FILE = "STOP"
 DB_PATH = "data/trading.db"
 SELL_SETTLE_SECONDS = 10
+ET = ZoneInfo("America/New_York")
+CLOSE_MARGIN = timedelta(minutes=5)  # 마감 전 세션: 정규장 끝(반일장 포함) 이 시간 전까지만 주문
 # TradingAgents 5단계 등급 중 BUY 로 매핑되는 것들의 배분 가중치 (그 외는 1)
 BUY_WEIGHTS = {"buy": 2.0, "overweight": 1.0}
 
 
-def _wait_until_trade_time(config):
-    """분석이 일찍 끝났으면 trade_time_et(미국 동부 HH:MM)까지 기다린다. 이미 지났으면 바로 진행."""
-    if not getattr(config, "trade_time_et", ""):
+def _et_today_at(now, hhmm):
+    hour, minute = map(int, hhmm.split(":"))
+    return now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def _wait_until_trade_time(trade_time_et):
+    """분석이 일찍 끝났으면 trade_time_et(미국 동부 HH:MM)까지 기다린다. 이미 지났으면 바로 진행.
+    ZoneInfo 로 계산하므로 EST/EDT 전환을 따라간다."""
+    if not trade_time_et:
         return
-    hour, minute = map(int, config.trade_time_et.split(":"))
-    now = datetime.now(ZoneInfo("America/New_York"))
-    delay = (now.replace(hour=hour, minute=minute, second=0, microsecond=0) - now).total_seconds()
+    now = datetime.now(ET)
+    delay = (_et_today_at(now, trade_time_et) - now).total_seconds()
     if 0 < delay < 8 * 3600:
         time.sleep(delay)
 
 
-def _signal_file_plan(config, run_date, held):
+def _close_window_ok(toss, config):
+    """마감 전 세션: 지금이 토스 정규장 시간 안이고, close_cutoff_et 와 장 끝-5분 중 이른 시각 전인가.
+    휴장일·반일장(13:00 ET 마감)·지각 실행이면 False -- 장 마감 뒤 주문이 다음 날로 넘어가는 것을 막는다."""
+    window = toss.us_regular_market_window()
+    if window is None:
+        return False
+    now = datetime.now(ET)
+    return window[0] <= now < min(window[1] - CLOSE_MARGIN, _et_today_at(now, config.close_cutoff_et))
+
+
+def _signal_file_plan(config, run_date, held, session="open"):
     """file 모드: (분석 대상 티커 목록, analyze 함수). 파일 거부면 대상 없음 + 경고."""
     slots = config.rotating_slots
     if slots is None:
         slots = max(3, len(config.watchlist) - len(held))
+    tag = run_date + SESSION_SUFFIX[session]
     try:
         signals, warnings = load_day_signals(
-            run_date, held, read_universe(config.universe_file), slots, config.recent_days
+            run_date, held, read_universe(config.universe_file), slots, config.recent_days,
+            session=session,
         )
     except (SignalFileError, OSError) as exc:
         print(f"[signal-file] 거부: {exc}", flush=True)
-        send_telegram_message(config, f"[{run_date}] 신호 파일 거부 -- 오늘 매매 없음: {exc}")
+        send_telegram_message(config, f"[{tag}] 신호 파일 거부 -- 이번 세션 매매 없음: {exc}")
         return [], None
     if warnings:
         print("[signal-file] " + " | ".join(warnings), flush=True)
         send_telegram_message(
-            config, f"[{run_date}] 신호 파일 경고\n" + "\n".join(f"- {w}" for w in warnings)
+            config, f"[{tag}] 신호 파일 경고\n" + "\n".join(f"- {w}" for w in warnings)
         )
     return list(signals), lambda ticker, _run_date: signals[ticker]
 
@@ -181,10 +202,18 @@ def _handle_regime(conn, toss, config, run_date, account, dry_run):
     return False
 
 
-def run(dry_run):
+def run(dry_run, session="open"):
+    """session: open = 장 시작 직후(trade_time_et), close = 장 마감 전(close_trade_time_et).
+
+    trade_date 는 두 세션 모두 같은 미국 거래일 -- open 은 KST 22:30 의 로컬 날짜(= 그날 ET 날짜),
+    close 는 KST 로 다음날 새벽에 돌기 때문에 ET 날짜를 쓴다. run_date 는 세션 키
+    ("YYYY-MM-DD" / "YYYY-MM-DD-close") 로 runs/orders/clientOrderId/알림에 쓰여, 두 세션이
+    서로의 완료·주문 기록에 막히지 않고 같은 세션 재실행만 막힌다."""
     config = load_config()
     conn = None
-    run_date = date.today().isoformat()
+    close = session == "close"
+    trade_date = datetime.now(ET).date().isoformat() if close else date.today().isoformat()
+    run_date = trade_date + SESSION_SUFFIX[session]
 
     try:
         db_dir = os.path.dirname(DB_PATH)
@@ -208,7 +237,21 @@ def run(dry_run):
 
         toss = TossClient(config.toss_client_id, config.toss_client_secret)
 
-        if not toss.is_us_market_open_today():
+        if close and config.analysis_source != "file":
+            send_telegram_message(config, f"[{run_date}] 마감 전 세션은 analysis.source: file 에서만 돈다 - 건너뜁니다.")
+            ping_healthcheck(config)
+            mark_run_completed(conn, run_date)
+            return
+
+        if close and not _close_window_ok(toss, config):
+            send_telegram_message(
+                config, f"[{run_date}] 휴장일이거나 정규장 마감 전 주문 가능 시간이 아님 - 마감 전 세션을 건너뜁니다."
+            )
+            ping_healthcheck(config)
+            mark_run_completed(conn, run_date)
+            return
+
+        if not close and not toss.is_us_market_open_today():
             send_telegram_message(config, f"[{run_date}] 오늘은 미국 증시 휴장일 - 분석/주문을 건너뜁니다.")
             ping_healthcheck(config)
             mark_run_completed(conn, run_date)
@@ -218,7 +261,14 @@ def run(dry_run):
         start_holdings = toss.get_holdings()
         record_holdings(conn, run_date, start_holdings)
 
-        if config.regime_switch.enabled:
+        if config.regime_switch.enabled and close:
+            # 레짐 판정/스위치는 하루 한 번(오전 세션)만 -- 신호 연속일수가 두 번 세지지 않게.
+            if get_current_regime(conn)[0] == "risk_off":
+                send_telegram_message(config, f"[{run_date}] 레짐 risk_off - 마감 전 롱 매매를 건너뜁니다.")
+                ping_healthcheck(config)
+                mark_run_completed(conn, run_date)
+                return
+        elif config.regime_switch.enabled:
             if _handle_regime(conn, toss, config, run_date, account, dry_run):
                 ping_healthcheck(config)
                 if not dry_run:
@@ -228,7 +278,9 @@ def run(dry_run):
         if config.analysis_source == "api":
             tickers, analyze = config.watchlist, run_analysis
         else:
-            tickers, analyze = _signal_file_plan(config, run_date, held_symbols(start_holdings))
+            tickers, analyze = _signal_file_plan(
+                config, trade_date, held_symbols(start_holdings), session
+            )
         decisions = []
         for ticker in tickers:
             try:
@@ -253,14 +305,26 @@ def run(dry_run):
             )
 
         # 분석은 장 시작 전에 미리 돌리고, 매매는 trade_time_et(장 시작 직후)에 한다.
-        _wait_until_trade_time(config)
+        _wait_until_trade_time(
+            getattr(config, "close_trade_time_et" if close else "trade_time_et", "")
+        )
         # 장 시작 후 종목별 당일 손익률로 서킷브레이커를 판단 (evaluate_decisions)
         account = toss.get_account_state(tickers)
+
+        # 마감 전 세션: 오전에 주문이 나간 종목은 다시 사거나(과매수) 되팔지(당일 왕복) 않는다.
+        blocked = []
+        if close and config.close_block_open_traded:
+            traded = placed_tickers(conn, trade_date)
+            blocked = [
+                RiskDecision(d.ticker, d.action, 0.0, False, "traded_in_open_session", d.reasoning)
+                for d in decisions if d.action != "HOLD" and d.ticker in traded
+            ]
+            decisions = [d for d in decisions if d.action == "HOLD" or d.ticker not in traded]
 
         # 매도를 먼저 내고, 그 뒤 USD 현금으로 매수를 배분한다 (매도 대금도 매수에 쓰기 위해).
         sell_side = [d for d in decisions if d.action != "BUY"]
         buy_side = [d for d in decisions if d.action == "BUY"]
-        sell_results = evaluate_decisions(sell_side, account, config.risk_limits)
+        sell_results = blocked + evaluate_decisions(sell_side, account, config.risk_limits)
 
         approval_granted = True
         if not dry_run and config.approval_enabled and (
@@ -294,6 +358,9 @@ def run(dry_run):
 
         summary_lines = [f"[{run_date}] 자동매매 결과{' (드라이런)' if dry_run else ''}"]
         execute = not dry_run and approval_granted
+        if close and execute and not _close_window_ok(toss, config):
+            summary_lines.append("장 마감이 임박해(또는 정규장 밖) 주문 없이 종료")
+            execute = False
         sells_placed = [_process_order(conn, toss, run_date, r, execute, summary_lines) for r in sell_results]
 
         if buy_side:
@@ -342,8 +409,10 @@ def run(dry_run):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--session", choices=["open", "close"], default="open",
+                        help="open: 장 시작 직후 매매(기본), close: 장 마감 전 매매")
     args = parser.parse_args()
-    run(dry_run=args.dry_run)
+    run(dry_run=args.dry_run, session=args.session)
 
 
 if __name__ == "__main__":

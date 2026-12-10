@@ -800,7 +800,7 @@ def test_wait_until_trade_time_sleeps_until_target_only_if_in_future(monkeypatch
 
     slept = []
     monkeypatch.setattr(main_module.time, "sleep", lambda s: slept.append(s))
-    config = SimpleNamespace(trade_time_et="09:31")
+    config = "09:31"
 
     def at(h, m):
         class FakeDatetime:
@@ -873,3 +873,232 @@ def test_file_mode_rejects_whole_file_over_rotating_cap(monkeypatch, tmp_path):
 
     assert toss.orders == []
     assert any("신호 파일 거부" in m and "상한 3" in m for m in messages)
+
+
+# --- 마감 전 세션 (--session close) ---
+def _close_mode(monkeypatch, tmp_path, signals, clock_et=(15, 0), window=True, after_wait=None, **cfg_over):
+    """KST 로는 다음날 새벽(2026-12-11 05:00), ET 로는 2026-12-10 15:00 EST 에 close 세션을 돌린다."""
+    import json
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    import orchestrator.signal_file as signal_file_module
+
+    et = ZoneInfo("America/New_York")
+    clock = [datetime(2026, 12, 10, *clock_et, tzinfo=et)]
+
+    class FakeDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0].astimezone(tz)
+
+    monkeypatch.setattr(main_module, "datetime", FakeDT)
+    monkeypatch.setattr(signal_file_module, "datetime", FakeDT)
+    if after_wait:
+        monkeypatch.setattr(main_module, "_wait_until_trade_time",
+                            lambda t: clock.__setitem__(0, clock[0].replace(hour=after_wait[0], minute=after_wait[1])))
+
+    cfg = make_config()
+    cfg.analysis_source = "file"
+    cfg.universe_file = str(tmp_path / "universe.txt")
+    cfg.rotating_slots = 3
+    cfg.recent_days = 5
+    cfg.close_trade_time_et = "15:45"
+    cfg.close_cutoff_et = "15:55"
+    cfg.close_block_open_traded = True
+    for k, v in cfg_over.items():
+        setattr(cfg, k, v)
+    (tmp_path / "universe.txt").write_text("AAPL\nMSFT\nAMD\n", encoding="utf-8")
+    monkeypatch.setattr(main_module, "load_config", lambda: cfg)
+
+    class CloseToss(FakeTossClient):
+        client_order_ids = []
+
+        def us_regular_market_window(self):
+            day = datetime(2026, 12, 10, tzinfo=et)
+            return (day.replace(hour=9, minute=30), day.replace(hour=16)) if window else None
+
+        def get_holding_quantity(self, ticker):
+            return "20" if ticker == "NVTS" else "0"
+
+        def place_market_buy(self, ticker, amount_usd, client_order_id):
+            self.client_order_ids.append(client_order_id)
+            return super().place_market_buy(ticker, amount_usd, client_order_id)
+
+        def place_market_sell(self, ticker, quantity, client_order_id):
+            self.client_order_ids.append(client_order_id)
+            return super().place_market_sell(ticker, quantity, client_order_id)
+
+    toss = CloseToss()
+    monkeypatch.setattr(main_module, "TossClient", lambda *a, **k: toss)
+    messages = []
+    monkeypatch.setattr(main_module, "send_telegram_message", lambda config, text: messages.append(text))
+
+    sig_dir = tmp_path / "data" / "signals"
+    sig_dir.mkdir(parents=True, exist_ok=True)
+    if signals is not None:
+        (sig_dir / "2026-12-10-close.json").write_text(json.dumps({
+            "schema_version": 1, "run_date": "2026-12-10", "session": "close",
+            "generated_at": (clock[0] - timedelta(minutes=30)).isoformat(),
+            "valid_until": clock[0].replace(hour=15, minute=50).isoformat(),
+            "signals": signals,
+        }), encoding="utf-8")
+    return toss, messages
+
+
+def _open_session_bought(ticker):
+    conn = init_db(main_module.DB_PATH)
+    mark_run_started(conn, "2026-12-10")
+    record_order(conn, "2026-12-10", ticker, "BUY", 100.0, True, "approved")
+    mark_order_placed(conn, "2026-12-10", ticker, "BUY", "order-open")
+    state_module.mark_run_completed(conn, "2026-12-10")
+    conn.close()
+
+
+def _run_status(key):
+    conn = init_db(main_module.DB_PATH)
+    row = conn.execute("SELECT status FROM runs WHERE run_date = ?", (key,)).fetchone()
+    conn.close()
+    return row and row[0]
+
+
+def test_close_session_uses_us_trade_date_and_own_run_key(monkeypatch, tmp_path):
+    _open_session_bought("AMD")  # 오전 세션 완료 -- 마감 전 세션을 막지 않아야 한다
+    toss, messages = _close_mode(monkeypatch, tmp_path, [
+        {"ticker": "NVTS", "action": "SELL", "rating": "Sell"},
+        {"ticker": "AAPL", "action": "BUY", "rating": "Buy"},
+    ])
+
+    main_module.run(dry_run=False, session="close")
+
+    assert toss.orders == [("SELL", "NVTS", "20"), ("BUY", "AAPL", 950.0)]
+    assert toss.client_order_ids == ["2026-12-10-close-NVTS-SELL", "2026-12-10-close-AAPL-BUY"]
+    assert _run_status("2026-12-10-close") == "completed"
+    assert _run_status("2026-12-10") == "completed"
+    assert any(m.startswith("[2026-12-10-close] 자동매매 결과") for m in messages)
+
+    toss.orders.clear()
+    main_module.run(dry_run=False, session="close")  # 같은 세션 재실행은 막힌다
+    assert toss.orders == []
+    assert any("이미 완료" in m for m in messages)
+
+
+def test_open_session_not_blocked_by_completed_close_session(monkeypatch):
+    run_date = main_module.date.today().isoformat()
+    conn = init_db(main_module.DB_PATH)
+    mark_run_started(conn, run_date + "-close")
+    record_order(conn, run_date + "-close", "AAPL", "BUY", 100.0, True, "approved")
+    mark_order_placed(conn, run_date + "-close", "AAPL", "BUY", "order-close")
+    state_module.mark_run_completed(conn, run_date + "-close")
+    conn.close()
+    toss = FakeTossClient()
+    monkeypatch.setattr(main_module, "TossClient", lambda *a, **k: toss)
+
+    main_module.run(dry_run=False)
+
+    assert [o[1] for o in toss.orders] == ["AAPL", "MSFT"]  # 다른 세션의 주문 기록에 막히지 않음
+
+
+def test_close_session_blocks_tickers_traded_in_open_session(monkeypatch, tmp_path):
+    _open_session_bought("AAPL")
+    toss, messages = _close_mode(monkeypatch, tmp_path, [
+        {"ticker": "AAPL", "action": "BUY", "rating": "Buy"},  # 오전에 산 종목 재매수 -> 차단
+        {"ticker": "MSFT", "action": "BUY", "rating": "Buy"},
+    ])
+
+    main_module.run(dry_run=False, session="close")
+
+    assert toss.orders == [("BUY", "MSFT", 950.0)]
+    assert any("AAPL BUY: 거부 (traded_in_open_session)" in m for m in messages)
+
+
+def test_close_session_guard_can_be_disabled(monkeypatch, tmp_path):
+    _open_session_bought("AAPL")
+    toss, _ = _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}],
+                          close_block_open_traded=False)
+
+    main_module.run(dry_run=False, session="close")
+
+    assert toss.orders == [("BUY", "AAPL", 950.0)]
+
+
+def test_close_session_skips_on_holiday_or_half_day(monkeypatch, tmp_path):
+    toss, messages = _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}],
+                                 window=False)
+
+    main_module.run(dry_run=False, session="close")
+
+    assert toss.orders == []
+    assert any("휴장일" in m for m in messages)
+    assert _run_status("2026-12-10-close") == "completed"
+
+
+def test_close_session_skips_when_started_past_cutoff(monkeypatch, tmp_path):
+    toss, messages = _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}],
+                                 clock_et=(15, 56))
+
+    main_module.run(dry_run=False, session="close")
+
+    assert toss.orders == []
+
+
+def test_close_session_places_no_orders_if_cutoff_passes_before_orders(monkeypatch, tmp_path):
+    toss, messages = _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}],
+                                 after_wait=(15, 57))
+
+    main_module.run(dry_run=False, session="close")
+
+    assert toss.orders == []
+    assert any("장 마감이 임박" in m for m in messages)
+
+
+def test_close_session_ignores_morning_file(monkeypatch, tmp_path):
+    import json
+
+    toss, messages = _close_mode(monkeypatch, tmp_path, None)
+    (tmp_path / "data" / "signals" / "2026-12-10.json").write_text(json.dumps({"signals": []}), encoding="utf-8")
+
+    main_module.run(dry_run=False, session="close")
+
+    assert toss.orders == []
+    assert any("신호 파일 거부" in m and "2026-12-10-close.json" in m for m in messages)
+
+
+def test_close_session_requires_file_mode(monkeypatch, tmp_path):
+    toss, messages = _close_mode(monkeypatch, tmp_path, [], analysis_source="api")
+
+    main_module.run(dry_run=False, session="close")
+
+    assert toss.orders == []
+    assert any("file 에서만" in m for m in messages)
+
+
+def test_close_session_skips_long_trades_when_regime_is_risk_off(monkeypatch, tmp_path):
+    conn = init_db(main_module.DB_PATH)
+    state_module.set_regime(conn, "risk_off", "2026-12-01")
+    conn.close()
+    monkeypatch.setattr(main_module.regime_module, "fetch_regime_data",
+                        lambda *a: (_ for _ in ()).throw(AssertionError("close 세션은 레짐 판정 안 함")))
+    toss, messages = _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}],
+                                 regime_switch=RegimeSwitchConfig(enabled=True))
+
+    main_module.run(dry_run=False, session="close")
+
+    assert toss.orders == []
+    assert any("risk_off" in m for m in messages)
+
+
+def test_wait_until_trade_time_follows_dst(monkeypatch):
+    # 15:45 ET 까지 대기: KST 04:30 트리거 기준 EST(12월)는 1시간 15분, EDT(7월)는 15분
+    monkeypatch.setattr(main_module, "_wait_until_trade_time", REAL_WAIT_UNTIL_TRADE_TIME)
+    from datetime import datetime as real_datetime
+    from zoneinfo import ZoneInfo
+
+    slept = []
+    monkeypatch.setattr(main_module.time, "sleep", lambda s: slept.append(s))
+    kst_0430 = lambda y, mo, d: real_datetime(y, mo, d, 4, 30, tzinfo=ZoneInfo("Asia/Seoul"))
+    for kst in (kst_0430(2026, 12, 11), kst_0430(2026, 7, 10)):
+        monkeypatch.setattr(main_module, "datetime",
+                            type("FakeDT", (real_datetime,), {"now": staticmethod(lambda tz, k=kst: k.astimezone(tz))}))
+        main_module._wait_until_trade_time("15:45")
+
+    assert slept == [75 * 60, 15 * 60]

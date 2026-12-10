@@ -207,3 +207,18 @@ def test_429_is_retried_after_sleep(monkeypatch):
 
     assert client._get_access_token() == "tok"
     assert session.request.call_count == 2
+
+
+def test_us_regular_market_window_returns_aware_times_or_none():
+    session = Mock()
+    session.request.side_effect = [
+        mock_response(200, {"access_token": "tok", "token_type": "Bearer", "expires_in": 86400}),
+        mock_response(200, {"result": {"today": {"date": "2026-11-27", "regularMarket": {
+            "startTime": "2026-11-27T23:30:00+09:00", "endTime": "2026-11-28T03:00:00+09:00"}}}}),  # 반일장
+        mock_response(200, {"result": {"today": {"date": "2026-11-26", "regularMarket": None}}}),
+    ]
+    client = make_client(session)
+
+    start, end = client.us_regular_market_window()
+    assert end.isoformat() == "2026-11-28T03:00:00+09:00" and (end - start).total_seconds() == 3.5 * 3600
+    assert client.us_regular_market_window() is None

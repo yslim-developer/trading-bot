@@ -166,6 +166,14 @@ def has_order_been_placed(conn, run_date, ticker, action):
     return row is not None
 
 
+def placed_tickers(conn, run_date):
+    """run_date(세션 키)에 실제로 주문이 나간 티커 집합."""
+    rows = conn.execute(
+        "SELECT DISTINCT ticker FROM orders WHERE run_date = ? AND placed = 1", (run_date,)
+    )
+    return {row[0] for row in rows}
+
+
 def record_holdings(conn, snapshot_date, items):
     """토스 /holdings items 를 그날 스냅샷으로 저장한다 (같은 날 재실행 시 통째로 교체).
 

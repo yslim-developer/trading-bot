@@ -1,4 +1,5 @@
 import time
+from datetime import datetime
 
 import requests
 
@@ -134,12 +135,19 @@ class TossClient:
         return body["result"]["items"]
 
     def is_us_market_open_today(self):
+        return self.us_regular_market_window() is not None
+
+    def us_regular_market_window(self):
+        """오늘 미국 정규장 (시작, 끝) aware datetime, 휴장이면 None. 반일장은 endTime 이 이르다."""
         body = self._request(
             "GET",
             "/api/v1/market-calendar/US",
             headers={"Authorization": f"Bearer {self._get_access_token()}"},
         )
-        return body["result"]["today"]["regularMarket"] is not None
+        market = body["result"]["today"]["regularMarket"]
+        if market is None:
+            return None
+        return datetime.fromisoformat(market["startTime"]), datetime.fromisoformat(market["endTime"])
 
     def get_holding_quantity(self, ticker):
         body = self._request(

@@ -38,6 +38,10 @@ class AppConfig:
     universe_file: str = "universe.txt"  # file 모드 비보유 회전 종목 후보 범위
     rotating_slots: int | None = None  # 비보유 종목 수 상한. None 이면 max(3, watchlist 수 - 보유 수)
     recent_days: int = 5  # 최근 N일 안에 분석한 비보유 종목 재선정 시 경고
+    # 마감 전 세션 (python -m orchestrator.main --session close)
+    close_trade_time_et: str = "15:45"  # 이 시각(ET)까지 기다렸다가 매매
+    close_cutoff_et: str = "15:55"  # 이 시각(ET) 이후 또는 정규장 끝 5분 전 이후엔 주문 안 냄
+    close_block_open_traded: bool = True  # 오전 세션에 주문 나간 종목은 마감 전 세션에서 매수/매도 안 함
 
 
 def _active_extra_watchlist(raw, today):
@@ -68,6 +72,8 @@ def load_config(config_path="config.yaml", env_path=".env", today=None):
     if analysis_source not in ("file", "api"):
         raise ValueError(f"analysis.source 는 file 또는 api: {analysis_source!r}")
 
+    close = raw["schedule"].get("close_session") or {}
+
     regime_switch_raw = raw.get("regime_switch", {})
     known = {f.name for f in fields(RegimeSwitchConfig)}
     regime_switch = RegimeSwitchConfig(
@@ -91,4 +97,7 @@ def load_config(config_path="config.yaml", env_path=".env", today=None):
         universe_file=analysis.get("universe_file", "universe.txt"),
         rotating_slots=analysis.get("rotating_slots"),
         recent_days=analysis.get("recent_days", 5),
+        close_trade_time_et=close.get("trade_time_et", "15:45"),
+        close_cutoff_et=close.get("cutoff_et", "15:55"),
+        close_block_open_traded=close.get("block_tickers_traded_in_open", True),
     )
