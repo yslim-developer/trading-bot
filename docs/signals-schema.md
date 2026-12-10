@@ -33,13 +33,13 @@ orchestrator 는 세션마다 신호 파일 하나를 읽어 그 세션의 분�
 ## 봇 절차 — 마감 전 세션 (`close`, KST 04:30 전에 끝낼 것)
 미국 정규장 중(09:30 ET 이후)에 시작한다. 권장 시작: **KST 03:30**(= 13:30 EST / 14:30 EDT). 저장소 루트에서:
 1. `data/holdings/latest.json` 의 `as_of` 가 그날 오전 매매(09:31 ET) 이후인지 확인 — orchestrator 가 오전 세션
-   매매 직후 갱신한다. 오래됐으면 `E:\MyProjectenv\Scripts\python.exe scripts\dump_holdings.py`.
-2. `E:\MyProjectenv\Scripts\python.exe scripts\dump_market_data.py --candidates --intraday`
+   매매 직후 갱신한다. 오래됐으면 `E:\MyProject\venv\Scripts\python.exe scripts\dump_holdings.py`.
+2. `E:\MyProject\venv\Scripts\python.exe scripts\dump_market_data.py --candidates --intraday`
    → `data/market/<date>-close-candidates.json`: 오전 후보 파일과 같고, 종목마다 `intraday`
    (`price` 현재가, `prev_close`, `change_pct` 장중 변동률 %, `volume` 당일 누적 거래량)가 붙는다.
 3. 보유 종목 전부 + 비보유 `rotating_slots` 개 이하를 고른다 (회전 규칙은 이전 날짜의 두 세션 파일 기준,
    같은 날 오전 파일의 종목은 다시 골라도 된다).
-4. `E:\MyProjectenv\Scripts\python.exe scripts\dump_market_data.py --intraday <보유 티커들> <고른 티커들>`
+4. `E:\MyProject\venv\Scripts\python.exe scripts\dump_market_data.py --intraday <보유 티커들> <고른 티커들>`
    → `data/market/<date>-close.json`: 오전 상세 파일 + 종목마다 `intraday`.
    장중엔 일봉 마지막 행이 진행 중인 당일 봉이라 `ohlcv`/지표도 현재가 기준이다.
 5. 판단 후 `data/signals/<date>-close.json.tmp` 에 쓰고 `data/signals/<date>-close.json` 으로 rename.
@@ -48,7 +48,7 @@ orchestrator 는 세션마다 신호 파일 하나를 읽어 그 세션의 분�
 `--intraday` 의 `--date` 기본값은 미국 동부 날짜다 (KST 새벽에 돌려도 그날 미국 거래일).
 
 ### 마감 전 세션 규칙 (orchestrator)
-- `python -m orchestrator.main --session close` (`scriptsun_daily.ps1 -Session close`). file 모드 전용.
+- `python -m orchestrator.main --session close` (`E:\MyProject\scripts\run_daily.ps1 -Session close`). file 모드 전용.
 - 시작 시 토스 장 운영 정보(`/market-calendar/US`)의 오늘 정규장 시간 안이고 `cutoff_et`(15:55 ET)·
   정규장 끝 5분 전(반일장 13:00 ET 마감이면 12:55) 중 이른 시각 전이어야 한다. 아니면(휴장·반일장·지각) 세션 건너뜀.
   15:45 ET 까지 기다린 뒤, 주문 직전에 한 번 더 확인해 지났으면 주문 없이 끝낸다 (장 마감 뒤 주문이 다음 날로 넘어가지 않게).

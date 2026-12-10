@@ -93,13 +93,13 @@ python -m orchestrator.main
 
 ```powershell
 python -m orchestrator.main --session close --dry-run   # 처음 며칠은 드라이런
-powershell -NoProfile -ExecutionPolicy Bypass -File E:\MyProject\scriptsun_daily.ps1 -Session close
+powershell -NoProfile -ExecutionPolicy Bypass -File E:\MyProject\scripts\run_daily.ps1 -Session close
 ```
 
 작업 스케줄러 등록 (화~토 KST 04:30 = 미국 월~금 14:30 EST / 15:30 EDT, 절전 해제):
 
 ```powershell
-$a = New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -ExecutionPolicy Bypass -File E:\MyProject\scriptsun_daily.ps1 -Session close'
+$a = New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -ExecutionPolicy Bypass -File E:\MyProject\scripts\run_daily.ps1 -Session close'
 $t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Tuesday,Wednesday,Thursday,Friday,Saturday -At 04:30
 $s = New-ScheduledTaskSettingsSet -WakeToRun -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2)
 Register-ScheduledTask -TaskName 'TradingAgent-Close' -Action $a -Trigger $t -Settings $s
