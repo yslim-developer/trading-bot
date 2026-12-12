@@ -4,7 +4,7 @@ param(
     [ValidateSet("open", "close")][string]$Session = "open"
 )
 
-Set-Location "E:\MyProject"
+Set-Location (Split-Path -Parent $PSScriptRoot)
 New-Item -ItemType Directory -Force -Path "logs" | Out-Null
 
 # 분석 시작은 한국시간 22:30 고정 (스케줄러 트리거). 매매는 orchestrator 가

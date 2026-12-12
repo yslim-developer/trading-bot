@@ -93,13 +93,13 @@ python -m orchestrator.main
 
 ```powershell
 python -m orchestrator.main --session close --dry-run   # 처음 며칠은 드라이런
-powershell -NoProfile -ExecutionPolicy Bypass -File E:\MyProject\scripts\run_daily.ps1 -Session close
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\scripts\run_daily.ps1 -Session close
 ```
 
 작업 스케줄러 등록 (화~토 KST 04:30 = 미국 월~금 14:30 EST / 15:30 EDT, 절전 해제):
 
 ```powershell
-$a = New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -ExecutionPolicy Bypass -File E:\MyProject\scripts\run_daily.ps1 -Session close'
+$a = New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -ExecutionPolicy Bypass -File <repo>\scripts\run_daily.ps1 -Session close'
 $t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Tuesday,Wednesday,Thursday,Friday,Saturday -At 04:30
 $s = New-ScheduledTaskSettingsSet -WakeToRun -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2)
 Register-ScheduledTask -TaskName 'TradingAgent-Close' -Action $a -Trigger $t -Settings $s
@@ -109,7 +109,7 @@ Register-ScheduledTask -TaskName 'TradingAgent-Close' -Action $a -Trigger $t -Se
 
 ## 킬스위치
 
-`E:\MyProject\STOP` 파일을 만들면 다음 실행부터 즉시 분석·주문을 건너뛴다. 파일을 지우면 재개.
+`<repo>\STOP` 파일을 만들면 다음 실행부터 즉시 분석·주문을 건너뛴다. 파일을 지우면 재개.
 
 주의: 이미 체결된 주문이나 기존 보유 종목에는 영향이 없다 — 다음 실행부터의 신규 판단·주문만 막는다.
 
@@ -244,7 +244,7 @@ python scripts/backtest_risk_engine.py
 PowerShell로 등록한다:
 
 ```powershell
-$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-File E:\MyProject\scripts\run_daily.ps1"
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-File <repo>\scripts\run_daily.ps1"
 $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 22:40
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable
 Register-ScheduledTask -TaskName "TradingBot Daily Run" -Action $action -Trigger $trigger -Settings $settings -Force
