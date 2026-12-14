@@ -1,5 +1,6 @@
+import json
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 import requests
 
@@ -14,6 +15,17 @@ def daily_pnl_pct_by_ticker(items):
         if rate is not None:
             rates[item["symbol"]] = float(rate) * 100
     return rates
+
+
+def _regular_market(day):
+    """장 일정의 하루 -> 정규장 (시작, 끝) aware datetime, 휴장이면 None. 형식이 깨졌으면 예외."""
+    market = day["regularMarket"]
+    if market is None:
+        return None
+    start, end = (datetime.fromisoformat(market[key]) for key in ("startTime", "endTime"))
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError(f"장 시간에 시간대가 없음: {market}")
+    return start, end
 
 
 class TossApiError(Exception):
@@ -135,19 +147,37 @@ class TossClient:
         return body["result"]["items"]
 
     def is_us_market_open_today(self):
-        return self.us_regular_market_window() is not None
+        """오전 세션용: 응답의 today(한국 날짜)에 정규장이 열리는가. 오전 세션은 신호·주문을 KST 날짜로
+        묶으므로, 자정 넘어 늦게 돌아도 전날 장(previousBusinessDay)은 보지 않는다."""
+        return self._us_regular_markets()[0] is not None
 
     def us_regular_market_window(self):
-        """오늘 미국 정규장 (시작, 끝) aware datetime, 휴장이면 None. 반일장은 endTime 이 이르다."""
+        """지금 열려 있는 미국 정규장 (시작, 끝) aware datetime. 열린 장이 없으면 today 의 정규장, 휴장이면 None.
+        반일장은 endTime 이 이르다.
+
+        today 는 한국 날짜 기준이라 KST 새벽에는 그날 밤 열릴 장이고, 진행 중인 장은 previousBusinessDay 에 있다."""
+        today, previous = self._us_regular_markets()
+        now = datetime.now(timezone.utc)
+        for window in (today, previous):
+            if window and window[0] <= now < window[1]:
+                return window
+        return today
+
+    def _us_regular_markets(self):
+        """장 일정의 (today, previousBusinessDay) 정규장. today 가 깨졌으면 예외(주문 없이 실패),
+        previousBusinessDay 가 없거나 깨졌으면 None(진행 중인 장 없음)으로 본다."""
         body = self._request(
             "GET",
             "/api/v1/market-calendar/US",
             headers={"Authorization": f"Bearer {self._get_access_token()}"},
         )
-        market = body["result"]["today"]["regularMarket"]
-        if market is None:
-            return None
-        return datetime.fromisoformat(market["startTime"]), datetime.fromisoformat(market["endTime"])
+        today, previous = body["result"]["today"], body["result"].get("previousBusinessDay")
+        print("[market-calendar] " + json.dumps({"today": today, "previousBusinessDay": previous}), flush=True)
+        try:
+            previous = _regular_market(previous)
+        except (KeyError, TypeError, ValueError):
+            previous = None
+        return _regular_market(today), previous
 
     def get_holding_quantity(self, ticker):
         body = self._request(

@@ -252,7 +252,7 @@ Register-ScheduledTask -TaskName "TradingBot Daily Run" -Action $action -Trigger
 
 미국 공휴일(추수감사절 등 증시 휴장일)은 요일 트리거로는 걸러지지 않지만, `main.py`가 매 실행 시 토스
 오픈API의 `/api/v1/market-calendar/US`(해외 장 운영 정보)로 오늘 정규장이 열리는지 직접 확인한다. 휴장일이면
-분석·주문 없이(Gemini 호출도 하지 않음) 알림만 보내고 종료한다.
+분석·주문 없이(Gemini 호출도 하지 않음) 알림과 로그에 이유를 남기고 종료한다.
 
 **서머타임(DST) 자동 조정**: 위 등록 시각(22:40)은 미국 서머타임(EDT) 기준이다. `run_daily.ps1`은 매 실행
 시작 시 .NET `TimeZoneInfo`로 오늘이 EDT인지 EST인지 확인해, 트리거 시각이 맞지 않으면(EDT면 22:40, EST면

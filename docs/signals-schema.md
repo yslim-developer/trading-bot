@@ -49,8 +49,9 @@ orchestrator 는 세션마다 신호 파일 하나를 읽어 그 세션의 분�
 
 ### 마감 전 세션 규칙 (orchestrator)
 - `python -m orchestrator.main --session close` (`<repo>\scripts\run_daily.ps1 -Session close`). file 모드 전용.
-- 시작 시 토스 장 운영 정보(`/market-calendar/US`)의 오늘 정규장 시간 안이고 `cutoff_et`(15:55 ET)·
-  정규장 끝 5분 전(반일장 13:00 ET 마감이면 12:55) 중 이른 시각 전이어야 한다. 아니면(휴장·반일장·지각) 세션 건너뜀.
+- 시작 시 토스 장 운영 정보(`/market-calendar/US`)에서 지금 열려 있는 정규장(KST 새벽에는 `today` 가 아니라
+  `previousBusinessDay`) 시간 안이고 `cutoff_et`(15:55 ET)·
+  정규장 끝 5분 전(반일장 13:00 ET 마감이면 12:55) 중 이른 시각 전이어야 한다. 아니면(휴장·반일장·지각) 세션을 건너뛰고 이유를 알림과 로그에 남긴다.
   15:45 ET 까지 기다린 뒤, 주문 직전에 한 번 더 확인해 지났으면 주문 없이 끝낸다 (장 마감 뒤 주문이 다음 날로 넘어가지 않게).
 - 중복 방지는 세션 단위: DB 키·clientOrderId·알림 태그가 `<date>-close`. 오전 세션 완료/주문 기록이
   마감 전 세션을 막지 않고, 같은 세션 재실행만 막힌다.

@@ -66,14 +66,24 @@ def _wait_until_trade_time(trade_time_et):
         time.sleep(delay)
 
 
-def _close_window_ok(toss, config):
-    """마감 전 세션: 지금이 토스 정규장 시간 안이고, close_cutoff_et 와 장 끝-5분 중 이른 시각 전인가.
-    휴장일·반일장(13:00 ET 마감)·지각 실행이면 False -- 장 마감 뒤 주문이 다음 날로 넘어가는 것을 막는다."""
+def _close_window_problem(toss, config):
+    """마감 전 세션: 지금이 토스 정규장 시간 안이고, close_cutoff_et 와 장 끝-5분 중 이른 시각 전이면 None.
+    휴장일·반일장(13:00 ET 마감)·지각 실행이면 판단에 쓴 시간을 담은 설명 -- 장 마감 뒤 주문이 다음 날로 넘어가는 것을 막는다."""
     window = toss.us_regular_market_window()
-    if window is None:
-        return False
     now = datetime.now(ET)
-    return window[0] <= now < min(window[1] - CLOSE_MARGIN, _et_today_at(now, config.close_cutoff_et))
+    if window is None:
+        return f"현재 {now:%Y-%m-%d %H:%M %Z}, 열리는 정규장 없음"
+    if window[0] <= now < min(window[1] - CLOSE_MARGIN, _et_today_at(now, config.close_cutoff_et)):
+        return None
+    start, end = (t.astimezone(ET) for t in window)
+    return (f"현재 {now:%Y-%m-%d %H:%M %Z}, 정규장 {start:%m-%d %H:%M}~{end:%m-%d %H:%M} ET, "
+            f"주문 마감 {config.close_cutoff_et} ET 또는 장 끝 5분 전")
+
+
+def _notify_skip(config, text):
+    """세션을 건너뛰는 이유를 로그(stdout)와 텔레그램 양쪽에 남긴다."""
+    print(text, flush=True)
+    send_telegram_message(config, text)
 
 
 def _signal_file_plan(config, run_date, held, session="open"):
@@ -222,14 +232,14 @@ def run(dry_run, session="open"):
         conn = init_db(DB_PATH)
 
         if os.path.exists(STOP_FILE):
-            send_telegram_message(config, f"[{run_date}] STOP 파일 발견 - 자동매매를 건너뜁니다.")
+            _notify_skip(config, f"[{run_date}] STOP 파일 발견 - 자동매매를 건너뜁니다.")
             ping_healthcheck(config)
             return
 
         ping_healthcheck(config, "/start")
 
         if has_run_completed_today(conn, run_date):
-            send_telegram_message(config, f"[{run_date}] 오늘 실행이 이미 완료되어 재실행을 건너뜁니다.")
+            _notify_skip(config, f"[{run_date}] 오늘 실행이 이미 완료되어 재실행을 건너뜁니다.")
             ping_healthcheck(config)
             return
 
@@ -238,21 +248,22 @@ def run(dry_run, session="open"):
         toss = TossClient(config.toss_client_id, config.toss_client_secret)
 
         if close and config.analysis_source != "file":
-            send_telegram_message(config, f"[{run_date}] 마감 전 세션은 analysis.source: file 에서만 돈다 - 건너뜁니다.")
+            _notify_skip(config, f"[{run_date}] 마감 전 세션은 analysis.source: file 에서만 돈다 - 건너뜁니다.")
             ping_healthcheck(config)
             mark_run_completed(conn, run_date)
             return
 
-        if close and not _close_window_ok(toss, config):
-            send_telegram_message(
-                config, f"[{run_date}] 휴장일이거나 정규장 마감 전 주문 가능 시간이 아님 - 마감 전 세션을 건너뜁니다."
+        if close and (problem := _close_window_problem(toss, config)):
+            _notify_skip(
+                config,
+                f"[{run_date}] 휴장일이거나 정규장 마감 전 주문 가능 시간이 아님 - 마감 전 세션을 건너뜁니다. ({problem})",
             )
             ping_healthcheck(config)
             mark_run_completed(conn, run_date)
             return
 
         if not close and not toss.is_us_market_open_today():
-            send_telegram_message(config, f"[{run_date}] 오늘은 미국 증시 휴장일 - 분석/주문을 건너뜁니다.")
+            _notify_skip(config, f"[{run_date}] 오늘은 미국 증시 휴장일 - 분석/주문을 건너뜁니다.")
             ping_healthcheck(config)
             mark_run_completed(conn, run_date)
             return
@@ -264,7 +275,7 @@ def run(dry_run, session="open"):
         if config.regime_switch.enabled and close:
             # 레짐 판정/스위치는 하루 한 번(오전 세션)만 -- 신호 연속일수가 두 번 세지지 않게.
             if get_current_regime(conn)[0] == "risk_off":
-                send_telegram_message(config, f"[{run_date}] 레짐 risk_off - 마감 전 롱 매매를 건너뜁니다.")
+                _notify_skip(config, f"[{run_date}] 레짐 risk_off - 마감 전 롱 매매를 건너뜁니다.")
                 ping_healthcheck(config)
                 mark_run_completed(conn, run_date)
                 return
@@ -358,8 +369,9 @@ def run(dry_run, session="open"):
 
         summary_lines = [f"[{run_date}] 자동매매 결과{' (드라이런)' if dry_run else ''}"]
         execute = not dry_run and approval_granted
-        if close and execute and not _close_window_ok(toss, config):
-            summary_lines.append("장 마감이 임박해(또는 정규장 밖) 주문 없이 종료")
+        if close and execute and (problem := _close_window_problem(toss, config)):
+            summary_lines.append(f"장 마감이 임박해(또는 정규장 밖) 주문 없이 종료 ({problem})")
+            print(f"[{run_date}] {summary_lines[-1]}", flush=True)
             execute = False
         sells_placed = [_process_order(conn, toss, run_date, r, execute, summary_lines) for r in sell_results]
 
