@@ -1102,3 +1102,74 @@ def test_wait_until_trade_time_follows_dst(monkeypatch):
         main_module._wait_until_trade_time("15:45")
 
     assert slept == [75 * 60, 15 * 60]
+
+
+def _real_calendar(monkeypatch, toss, today, previous):
+    """CloseToss 의 가짜 장 시간 대신 실제 TossClient 의 장 선택 코드를 가짜 응답으로 돌린다."""
+    import orchestrator.toss_client as toss_client_module
+
+    def day(hours):
+        return {"regularMarket": hours and dict(zip(("startTime", "endTime"), hours))}
+
+    client = toss_client_module.TossClient("id", "secret")
+    monkeypatch.setattr(toss_client_module, "datetime", main_module.datetime)  # 같은 가짜 시계
+    monkeypatch.setattr(client, "_get_access_token", lambda: "tok")
+    monkeypatch.setattr(client, "_request", lambda *a, **k: {
+        "result": {"today": day(today), "previousBusinessDay": day(previous)}})
+    monkeypatch.setattr(toss, "us_regular_market_window", client.us_regular_market_window, raising=False)
+
+
+# 세션 시작 2026-12-10 14:30 EST = 2026-12-11 04:30 KST
+TONIGHT = ("2026-12-11T23:30:00+09:00", "2026-12-12T06:00:00+09:00")
+IN_PROGRESS = ("2026-12-10T23:30:00+09:00", "2026-12-11T06:00:00+09:00")
+HALF_DAY = ("2026-12-10T23:30:00+09:00", "2026-12-11T03:00:00+09:00")
+
+
+def test_close_session_trades_market_listed_as_previous_business_day(monkeypatch, tmp_path):
+    toss, _ = _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}],
+                          clock_et=(14, 30), after_wait=(15, 45))
+    _real_calendar(monkeypatch, toss, TONIGHT, IN_PROGRESS)
+
+    main_module.run(dry_run=False, session="close")
+
+    assert toss.orders == [("BUY", "AAPL", 950.0)]
+
+
+@pytest.mark.parametrize("today, previous, hours", [
+    (TONIGHT, HALF_DAY, "정규장 12-11 09:30~12-11 16:00 ET"),
+    (TONIGHT, None, "정규장 12-11 09:30~12-11 16:00 ET"),
+    (None, HALF_DAY, "열리는 정규장 없음"),
+])
+def test_close_session_skip_reason_is_logged(monkeypatch, tmp_path, capsys, today, previous, hours):
+    toss, messages = _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}],
+                                 clock_et=(14, 30))
+    _real_calendar(monkeypatch, toss, today, previous)
+
+    main_module.run(dry_run=False, session="close")
+
+    assert toss.orders == []
+    skip = next(m for m in messages if "마감 전 세션을 건너뜁니다" in m)
+    assert "현재 2026-12-10 14:30 EST" in skip and hours in skip
+    out = capsys.readouterr().out
+    assert skip in out
+    out.encode("cp949")  # 리다이렉트된 로그의 기본 인코딩(한국어 Windows)에서도 출력이 죽지 않아야 한다
+
+
+def test_cutoff_before_orders_is_logged(monkeypatch, tmp_path, capsys):
+    _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}], after_wait=(15, 57))
+
+    main_module.run(dry_run=False, session="close")
+
+    out = capsys.readouterr().out
+    assert "장 마감이 임박" in out and "15:57 EST" in out and "12-10 16:00 ET" in out
+
+
+def test_other_skips_are_logged(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(FakeTossClient, "is_us_market_open_today", lambda self: False)
+    main_module.run(dry_run=False)
+    assert "휴장일" in capsys.readouterr().out
+    main_module.run(dry_run=False)
+    assert "이미 완료" in capsys.readouterr().out
+    (tmp_path / "STOP").write_text("stop")
+    main_module.run(dry_run=False)
+    assert "STOP 파일" in capsys.readouterr().out

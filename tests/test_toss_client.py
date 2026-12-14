@@ -1,8 +1,10 @@
+from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
 import requests
 
+import orchestrator.toss_client as toss_client_module
 from orchestrator.toss_client import TossApiError, TossClient
 
 
@@ -222,3 +224,69 @@ def test_us_regular_market_window_returns_aware_times_or_none():
     start, end = client.us_regular_market_window()
     assert end.isoformat() == "2026-11-28T03:00:00+09:00" and (end - start).total_seconds() == 3.5 * 3600
     assert client.us_regular_market_window() is None
+
+
+# --- 장 일정: today 는 한국 날짜 기준이라 KST 새벽에는 진행 중인 장이 previousBusinessDay 에 있다 ---
+def _day(start, end):
+    return {"date": start[:10], "regularMarket": {"startTime": f"{start}:00+09:00", "endTime": f"{end}:00+09:00"}}
+
+
+MON = _day("2026-12-14T23:30", "2026-12-15T06:00")
+TUE = _day("2026-12-15T23:30", "2026-12-16T06:00")
+HOLIDAY = {"date": "2026-12-15", "regularMarket": None}
+
+
+def _calendar_client(monkeypatch, now_kst, result):
+    now = datetime.fromisoformat(f"{now_kst}:00+09:00")
+    monkeypatch.setattr(toss_client_module, "datetime",
+                        type("FakeDT", (datetime,), {"now": staticmethod(lambda tz: now.astimezone(tz))}))
+    client = make_client(Mock())
+    monkeypatch.setattr(client, "_get_access_token", lambda: "tok")
+    monkeypatch.setattr(client, "_request", lambda *a, **k: {"result": result})
+    return client
+
+
+def _starts(window):
+    return window and window[0].isoformat()[:16]
+
+
+@pytest.mark.parametrize("now_kst, result, expected", [
+    # 마감 전 세션 04:30: 진행 중인 장(previousBusinessDay)을 고른다
+    ("2026-12-15T04:30", {"today": TUE, "previousBusinessDay": MON}, "2026-12-14T23:30"),
+    ("2026-12-15T04:30", {"today": HOLIDAY, "previousBusinessDay": MON}, "2026-12-14T23:30"),
+    # 오전 세션 22:30: 열린 장이 없으면 기존처럼 today 의 개장을 기다린다
+    ("2026-12-15T22:30", {"today": TUE, "previousBusinessDay": MON}, "2026-12-15T23:30"),
+    ("2026-12-15T23:31", {"today": TUE, "previousBusinessDay": MON}, "2026-12-15T23:30"),
+    # 경계: 개장 시각은 포함, 폐장 시각은 제외
+    ("2026-12-14T23:30", {"today": TUE, "previousBusinessDay": MON}, "2026-12-14T23:30"),
+    ("2026-12-15T06:00", {"today": TUE, "previousBusinessDay": MON}, "2026-12-15T23:30"),
+    # 조기 폐장(03:00 KST)으로 이미 닫힌 장은 고르지 않는다
+    ("2026-12-15T04:30", {"today": TUE, "previousBusinessDay": _day("2026-12-14T23:30", "2026-12-15T03:00")},
+     "2026-12-15T23:30"),
+    # 휴장 + 열린 장 없음
+    ("2026-12-15T22:30", {"today": HOLIDAY, "previousBusinessDay": MON}, None),
+    # previousBusinessDay 가 없거나 비었거나 깨졌으면 today 만 본다
+    *[("2026-12-15T04:30", {"today": TUE, **prev}, "2026-12-15T23:30") for prev in (
+        {}, {"previousBusinessDay": None}, {"previousBusinessDay": {}}, {"previousBusinessDay": HOLIDAY},
+        {"previousBusinessDay": {"regularMarket": {}}},
+        {"previousBusinessDay": {"regularMarket": {"startTime": "x", "endTime": None}}},
+        {"previousBusinessDay": {"regularMarket": {  # 시간대 없는 시각은 믿지 않는다
+            "startTime": "2026-12-14T23:30:00", "endTime": "2026-12-15T06:00:00"}}},
+    )],
+])
+def test_us_regular_market_window_picks_session_in_progress(monkeypatch, now_kst, result, expected):
+    assert _starts(_calendar_client(monkeypatch, now_kst, result).us_regular_market_window()) == expected
+
+
+def test_open_session_check_only_looks_at_today(monkeypatch):
+    # 오전 세션은 KST 날짜로 신호/주문을 묶는다 -- 휴장일 새벽에 늦게 돌아도 전날 장으로 매매하지 않는다
+    result = {"today": HOLIDAY, "previousBusinessDay": MON}
+    assert _calendar_client(monkeypatch, "2026-12-15T01:00", result).is_us_market_open_today() is False
+
+
+def test_market_calendar_response_is_logged(monkeypatch, capsys):
+    _calendar_client(monkeypatch, "2026-12-15T04:30",
+                     {"today": TUE, "previousBusinessDay": MON}).us_regular_market_window()
+    out = capsys.readouterr().out
+    assert "[market-calendar]" in out
+    assert "2026-12-15T23:30:00+09:00" in out and "2026-12-14T23:30:00+09:00" in out
