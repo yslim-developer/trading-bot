@@ -1,5 +1,6 @@
 import argparse
 import os
+import sys
 import time
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -81,7 +82,7 @@ def _close_window_problem(toss, config):
 
 
 def _notify_skip(config, text):
-    """세션을 건너뛰는 이유를 로그(stdout)와 텔레그램 양쪽에 남긴다."""
+    """세션을 건너뛰는 이유나 결과 요약을 로그(stdout)에 먼저, 그다음 텔레그램에 남긴다."""
     print(text, flush=True)
     send_telegram_message(config, text)
 
@@ -148,6 +149,7 @@ def _process_order(conn, toss, run_date, r, execute, summary_lines):
 
     if result is None:
         return False
+    summary_lines.append(f"  주문 접수 (주문번호 {result.get('orderId')})")
 
     try:
         mark_order_placed_with_retry(
@@ -395,7 +397,7 @@ def run(dry_run, session="open"):
             for r in evaluate_decisions(buy_side, buy_account, config.risk_limits):
                 _process_order(conn, toss, run_date, r, execute, summary_lines)
 
-        send_telegram_message(config, "\n".join(summary_lines))
+        _notify_skip(config, "\n".join(summary_lines))
         try:  # 봇이 다음 날 분석 대상을 정할 때 읽는다 (티커만)
             write_holdings(held_symbols(toss.get_holdings()))
         except Exception as exc:
@@ -419,6 +421,11 @@ def run(dry_run, session="open"):
 
 
 def main():
+    # 로그로 리다이렉트되면 stdout 이 cp949 라서, cp949 에 없는 문자(이모지 등)를
+    # print 하면 UnicodeEncodeError 로 주문 전에 죽을 수 있다 -> '?' 로 바꿔 출력.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--session", choices=["open", "close"], default="open",
