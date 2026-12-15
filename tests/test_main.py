@@ -1173,3 +1173,52 @@ def test_other_skips_are_logged(monkeypatch, tmp_path, capsys):
     (tmp_path / "STOP").write_text("stop")
     main_module.run(dry_run=False)
     assert "STOP 파일" in capsys.readouterr().out
+
+
+def test_order_results_are_logged_to_stdout(monkeypatch, capsys):
+    class HalfFailingTossClient(FakeTossClient):
+        def place_market_buy(self, ticker, amount_usd, client_order_id):
+            if ticker == "AAPL":
+                raise TossApiError(422, "amount-order-outside-regular-hours", "outside hours")
+            return {"orderId": "ord-77", "clientOrderId": client_order_id}
+
+    monkeypatch.setattr(main_module, "TossClient", HalfFailingTossClient)
+
+    main_module.run(dry_run=False)
+
+    out = capsys.readouterr().out
+    assert "- AAPL BUY" in out and "- MSFT BUY" in out
+    assert "주문 실패 (토스 API 오류)" in out and "amount-order-outside-regular-hours" in out
+    assert "주문 접수 (주문번호 ord-77)" in out
+
+
+def test_summary_is_logged_even_if_telegram_send_raises(monkeypatch, capsys):
+    def boom(config, text):
+        raise RuntimeError("telegram down")
+
+    monkeypatch.setattr(main_module, "send_telegram_message", boom)
+
+    with pytest.raises(RuntimeError):
+        main_module.run(dry_run=False)
+
+    out = capsys.readouterr().out
+    assert "자동매매 결과" in out and "주문 접수 (주문번호 1)" in out
+
+
+def test_main_survives_characters_missing_from_cp949(monkeypatch):
+    import io
+    import sys
+
+    monkeypatch.setattr(
+        main_module, "run_analysis", lambda ticker, run_date: ("BUY", "급등 \U0001F680 \u2014 \u2013", "Buy")
+    )
+    raw = io.BytesIO()
+    cp949_stdout = io.TextIOWrapper(raw, encoding="cp949")
+    monkeypatch.setattr(sys, "stdout", cp949_stdout)
+    monkeypatch.setattr(sys, "argv", ["orchestrator.main"])
+
+    main_module.main()  # UnicodeEncodeError 없이 끝나야 함
+    cp949_stdout.flush()
+
+    out = raw.getvalue().decode("cp949")
+    assert "급등 ?" in out and "주문 접수" in out
