@@ -6,7 +6,7 @@ orchestrator 는 세션마다 신호 파일 하나를 읽어 그 세션의 분�
 | 세션 | 신호 파일 | 트리거 (KST) | 매매 시각 | 봇 마감 |
 |---|---|---|---|---|
 | `open` (기존) | `data/signals/<date>.json` | 22:30 (월~금) | 09:31 ET = KST 23:31(EST) / 22:31(EDT) | KST 22:30 |
-| `close` (마감 전) | `data/signals/<date>-close.json` | **04:30 (화~토)** | 15:45 ET = KST 05:45(EST) / 04:45(EDT) | **KST 04:30** |
+| `close` (마감 전) | `data/signals/<date>-close.json` | **04:30 (화~토)** | 14:45 ET = KST 04:45(EST) / 03:45(EDT) | **KST 04:30** |
 
 `<date>` 는 두 세션 모두 **같은 미국 거래일**이다. 마감 전 세션은 KST 로 다음날 새벽에 돌기 때문에
 (예: 미국 12/10(목) 장 → KST 12/11(금) 04:30) 파일 이름의 날짜는 KST 날짜가 아니라 **미국 동부 날짜**다. 롤백은 `config.yaml` 의 `analysis.source: api` (고정 watchlist + TradingAgents 컨테이너).
@@ -31,7 +31,8 @@ orchestrator 는 세션마다 신호 파일 하나를 읽어 그 세션의 분�
 `<date>` 는 실행 호스트의 한국 날짜 = 그날 밤 열리는 미국 거래일. 늦으면 그날 매매 0건 + 텔레그램 경고.
 
 ## 봇 절차 — 마감 전 세션 (`close`, KST 04:30 전에 끝낼 것)
-미국 정규장 중(09:30 ET 이후)에 시작한다. 권장 시작: **KST 03:30**(= 13:30 EST / 14:30 EDT). 저장소 루트에서:
+미국 정규장 중(09:30 ET 이후)에 시작한다. 권장 시작: **KST 03:30**(= 13:30 EST).
+서머타임(EDT) 땐 KST 04:30 트리거가 15:30 ET 라 14:45 ET 매매에 늦다 — 트리거를 KST 03:30 으로, 봇 시작을 KST 02:30 으로 당겨야 한다. 저장소 루트에서:
 1. `data/holdings/latest.json` 의 `as_of` 가 그날 오전 매매(09:31 ET) 이후인지 확인 — orchestrator 가 오전 세션
    매매 직후 갱신한다. 오래됐으면 `<repo>\venv\Scripts\python.exe scripts\dump_holdings.py`.
 2. `<repo>\venv\Scripts\python.exe scripts\dump_market_data.py --candidates --intraday`
@@ -50,9 +51,10 @@ orchestrator 는 세션마다 신호 파일 하나를 읽어 그 세션의 분�
 ### 마감 전 세션 규칙 (orchestrator)
 - `python -m orchestrator.main --session close` (`<repo>\scripts\run_daily.ps1 -Session close`). file 모드 전용.
 - 시작 시 토스 장 운영 정보(`/market-calendar/US`)에서 지금 열려 있는 정규장(KST 새벽에는 `today` 가 아니라
-  `previousBusinessDay`) 시간 안이고 `cutoff_et`(15:55 ET)·
-  정규장 끝 5분 전(반일장 13:00 ET 마감이면 12:55) 중 이른 시각 전이어야 한다. 아니면(휴장·반일장·지각) 세션을 건너뛰고 이유를 알림과 로그에 남긴다.
-  15:45 ET 까지 기다린 뒤, 주문 직전에 한 번 더 확인해 지났으면 주문 없이 끝낸다 (장 마감 뒤 주문이 다음 날로 넘어가지 않게).
+  `previousBusinessDay`) 시간 안이고 `cutoff_et`(14:55 ET)·
+  정규장 끝 60분 전(반일장 13:00 ET 마감이면 12:00) 중 이른 시각 전이어야 한다. 토스가 미국 주식 금액 주문(매수)을
+  정규장 종료 1시간 전까지만 받기 때문이다(422 `amount-order-outside-regular-hours`). 매도도 같은 기준을 쓴다. 아니면(휴장·반일장·지각) 세션을 건너뛰고 이유를 알림과 로그에 남긴다.
+  14:45 ET 까지 기다린 뒤, 주문 직전에 한 번 더 확인해 지났으면 주문 없이 끝낸다 (장 마감 뒤 주문이 다음 날로 넘어가지 않게).
 - 중복 방지는 세션 단위: DB 키·clientOrderId·알림 태그가 `<date>-close`. 오전 세션 완료/주문 기록이
   마감 전 세션을 막지 않고, 같은 세션 재실행만 막힌다.
 - **오전에 주문이 나간 종목은 마감 전 세션에서 매수/매도 안 함** (`block_tickers_traded_in_open: true`, 기본).
@@ -95,7 +97,7 @@ orchestrator 는 세션마다 신호 파일 하나를 읽어 그 세션의 분�
 | 세션 | `valid_until` 권장 | `generated_at` 조건 |
 |---|---|---|
 | open | 09:31 ET 직후: EST `<run_date>T14:45:00Z`, EDT `<run_date>T13:45:00Z` | 검증 시점 기준 12시간 이내 |
-| close | 15:45 ET 직후: EST `<run_date>T20:50:00Z`, EDT `<run_date>T19:50:00Z` | `<run_date>` 09:30 ET 이후(장중 데이터) + 검증 시점 기준 3시간 이내 |
+| close | 14:45 ET 직후: EST `<run_date>T19:50:00Z`, EDT `<run_date>T18:50:00Z` | `<run_date>` 09:30 ET 이후(장중 데이터) + 검증 시점 기준 3시간 이내 |
 
 파일 검증은 세션 시작(트리거) 직후 한 번만 한다.
 

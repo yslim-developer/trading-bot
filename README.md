@@ -87,8 +87,8 @@ python -m orchestrator.main
 
 ## 마감 전 2차 세션 (`--session close`)
 
-오전 세션(KST 22:30 트리거, 09:31 ET 매매)과 별도로, 장 마감 전 15:45 ET(KST 05:45 EST / 04:45 EDT)에 한 번 더
-매매한다. 신호 파일은 `data/signals/<미국 거래일>-close.json`, 봇 절차·검증 규칙은 `docs/signals-schema.md`.
+오전 세션(KST 22:30 트리거, 09:31 ET 매매)과 별도로, 장 마감 전 14:45 ET(KST 04:45 EST / 03:45 EDT)에 한 번 더
+매매한다 (토스는 미국 주식 금액 주문을 정규장 종료 1시간 전까지만 받는다). 신호 파일은 `data/signals/<미국 거래일>-close.json`, 봇 절차·검증 규칙은 `docs/signals-schema.md`.
 설정은 `config.yaml` 의 `schedule.close_session`. 실행:
 
 ```powershell
@@ -96,7 +96,9 @@ python -m orchestrator.main --session close --dry-run   # 처음 며칠은 드�
 powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\scripts\run_daily.ps1 -Session close
 ```
 
-작업 스케줄러 등록 (화~토 KST 04:30 = 미국 월~금 14:30 EST / 15:30 EDT, 절전 해제):
+작업 스케줄러 등록 (화~토 KST 04:30 = 미국 월~금 14:30 EST, 절전 해제).
+트리거는 KST 고정이라 DST 자동 조정이 없다: 서머타임(EDT) 땐 04:30 KST = 15:30 ET 로 14:45 ET 를 넘겨 세션을 건너뛰므로
+`-At 03:30` 으로 당겨야 한다.
 
 ```powershell
 $a = New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -ExecutionPolicy Bypass -File <repo>\scripts\run_daily.ps1 -Session close'
@@ -105,7 +107,7 @@ $s = New-ScheduledTaskSettingsSet -WakeToRun -StartWhenAvailable -ExecutionTimeL
 Register-ScheduledTask -TaskName 'TradingAgent-Close' -Action $a -Trigger $t -Settings $s
 ```
 
-늦게 시작돼도(StartWhenAvailable) 정규장 마감 5분 전/`cutoff_et` 이후면 주문 없이 끝난다.
+늦게 시작돼도(StartWhenAvailable) 정규장 마감 60분 전/`cutoff_et`(14:55 ET) 이후면 주문 없이 끝난다.
 
 ## 킬스위치
 
