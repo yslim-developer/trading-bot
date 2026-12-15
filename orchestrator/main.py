@@ -46,7 +46,9 @@ STOP_FILE = "STOP"
 DB_PATH = "data/trading.db"
 SELL_SETTLE_SECONDS = 10
 ET = ZoneInfo("America/New_York")
-CLOSE_MARGIN = timedelta(minutes=5)  # 마감 전 세션: 정규장 끝(반일장 포함) 이 시간 전까지만 주문
+# 마감 전 세션: 정규장 끝(반일장 포함) 이 시간 전까지만 주문. 토스는 금액 주문(매수)을 장 끝 1시간 전까지만
+# 받는다(422 amount-order-outside-regular-hours). 매도(수량 주문)는 더 늦게 가능하지만 세션 전체를 한 기준으로 둔다.
+CLOSE_MARGIN = timedelta(minutes=60)
 # TradingAgents 5단계 등급 중 BUY 로 매핑되는 것들의 배분 가중치 (그 외는 1)
 BUY_WEIGHTS = {"buy": 2.0, "overweight": 1.0}
 
@@ -68,7 +70,7 @@ def _wait_until_trade_time(trade_time_et):
 
 
 def _close_window_problem(toss, config):
-    """마감 전 세션: 지금이 토스 정규장 시간 안이고, close_cutoff_et 와 장 끝-5분 중 이른 시각 전이면 None.
+    """마감 전 세션: 지금이 토스 정규장 시간 안이고, close_cutoff_et 와 장 끝-60분 중 이른 시각 전이면 None.
     휴장일·반일장(13:00 ET 마감)·지각 실행이면 판단에 쓴 시간을 담은 설명 -- 장 마감 뒤 주문이 다음 날로 넘어가는 것을 막는다."""
     window = toss.us_regular_market_window()
     now = datetime.now(ET)
@@ -78,7 +80,7 @@ def _close_window_problem(toss, config):
         return None
     start, end = (t.astimezone(ET) for t in window)
     return (f"현재 {now:%Y-%m-%d %H:%M %Z}, 정규장 {start:%m-%d %H:%M}~{end:%m-%d %H:%M} ET, "
-            f"주문 마감 {config.close_cutoff_et} ET 또는 장 끝 5분 전")
+            f"주문 마감 {config.close_cutoff_et} ET 또는 장 끝 60분 전")
 
 
 def _notify_skip(config, text):

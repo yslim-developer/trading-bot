@@ -876,8 +876,8 @@ def test_file_mode_rejects_whole_file_over_rotating_cap(monkeypatch, tmp_path):
 
 
 # --- 마감 전 세션 (--session close) ---
-def _close_mode(monkeypatch, tmp_path, signals, clock_et=(15, 0), window=True, after_wait=None, **cfg_over):
-    """KST 로는 다음날 새벽(2026-12-11 05:00), ET 로는 2026-12-10 15:00 EST 에 close 세션을 돌린다."""
+def _close_mode(monkeypatch, tmp_path, signals, clock_et=(14, 45), window=True, after_wait=None, **cfg_over):
+    """KST 로는 다음날 새벽(2026-12-11 04:45), ET 로는 2026-12-10 14:45 EST 에 close 세션을 돌린다."""
     import json
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
@@ -902,8 +902,8 @@ def _close_mode(monkeypatch, tmp_path, signals, clock_et=(15, 0), window=True, a
     cfg.universe_file = str(tmp_path / "universe.txt")
     cfg.rotating_slots = 3
     cfg.recent_days = 5
-    cfg.close_trade_time_et = "15:45"
-    cfg.close_cutoff_et = "15:55"
+    cfg.close_trade_time_et = "14:45"
+    cfg.close_cutoff_et = "14:55"
     cfg.close_block_open_traded = True
     for k, v in cfg_over.items():
         setattr(cfg, k, v)
@@ -939,7 +939,7 @@ def _close_mode(monkeypatch, tmp_path, signals, clock_et=(15, 0), window=True, a
         (sig_dir / "2026-12-10-close.json").write_text(json.dumps({
             "schema_version": 1, "run_date": "2026-12-10", "session": "close",
             "generated_at": (clock[0] - timedelta(minutes=30)).isoformat(),
-            "valid_until": clock[0].replace(hour=15, minute=50).isoformat(),
+            "valid_until": clock[0].replace(hour=14, minute=50).isoformat(),
             "signals": signals,
         }), encoding="utf-8")
     return toss, messages
@@ -1034,7 +1034,7 @@ def test_close_session_skips_on_holiday_or_half_day(monkeypatch, tmp_path):
 
 def test_close_session_skips_when_started_past_cutoff(monkeypatch, tmp_path):
     toss, messages = _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}],
-                                 clock_et=(15, 56))
+                                 clock_et=(14, 56))
 
     main_module.run(dry_run=False, session="close")
 
@@ -1043,7 +1043,7 @@ def test_close_session_skips_when_started_past_cutoff(monkeypatch, tmp_path):
 
 def test_close_session_places_no_orders_if_cutoff_passes_before_orders(monkeypatch, tmp_path):
     toss, messages = _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}],
-                                 after_wait=(15, 57))
+                                 after_wait=(14, 56))
 
     main_module.run(dry_run=False, session="close")
 
@@ -1088,7 +1088,8 @@ def test_close_session_skips_long_trades_when_regime_is_risk_off(monkeypatch, tm
 
 
 def test_wait_until_trade_time_follows_dst(monkeypatch):
-    # 15:45 ET 까지 대기: KST 04:30 트리거 기준 EST(12월)는 1시간 15분, EDT(7월)는 15분
+    # 14:45 ET 까지 대기: KST 04:30 트리거 기준 EST(12월)는 15분, EDT(7월)는 이미 15:30 ET 라 대기 없음
+    # (EDT 땐 트리거를 KST 03:30 으로 당겨야 한다 -- README)
     monkeypatch.setattr(main_module, "_wait_until_trade_time", REAL_WAIT_UNTIL_TRADE_TIME)
     from datetime import datetime as real_datetime
     from zoneinfo import ZoneInfo
@@ -1099,9 +1100,9 @@ def test_wait_until_trade_time_follows_dst(monkeypatch):
     for kst in (kst_0430(2026, 12, 11), kst_0430(2026, 7, 10)):
         monkeypatch.setattr(main_module, "datetime",
                             type("FakeDT", (real_datetime,), {"now": staticmethod(lambda tz, k=kst: k.astimezone(tz))}))
-        main_module._wait_until_trade_time("15:45")
+        main_module._wait_until_trade_time("14:45")
 
-    assert slept == [75 * 60, 15 * 60]
+    assert slept == [15 * 60]
 
 
 def _real_calendar(monkeypatch, toss, today, previous):
@@ -1127,7 +1128,7 @@ HALF_DAY = ("2026-12-10T23:30:00+09:00", "2026-12-11T03:00:00+09:00")
 
 def test_close_session_trades_market_listed_as_previous_business_day(monkeypatch, tmp_path):
     toss, _ = _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}],
-                          clock_et=(14, 30), after_wait=(15, 45))
+                          clock_et=(14, 30), after_wait=(14, 45))
     _real_calendar(monkeypatch, toss, TONIGHT, IN_PROGRESS)
 
     main_module.run(dry_run=False, session="close")
@@ -1156,12 +1157,12 @@ def test_close_session_skip_reason_is_logged(monkeypatch, tmp_path, capsys, toda
 
 
 def test_cutoff_before_orders_is_logged(monkeypatch, tmp_path, capsys):
-    _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}], after_wait=(15, 57))
+    _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}], after_wait=(14, 56))
 
     main_module.run(dry_run=False, session="close")
 
     out = capsys.readouterr().out
-    assert "장 마감이 임박" in out and "15:57 EST" in out and "12-10 16:00 ET" in out
+    assert "장 마감이 임박" in out and "14:56 EST" in out and "12-10 16:00 ET" in out
 
 
 def test_other_skips_are_logged(monkeypatch, tmp_path, capsys):
@@ -1222,3 +1223,37 @@ def test_main_survives_characters_missing_from_cp949(monkeypatch):
 
     out = raw.getvalue().decode("cp949")
     assert "급등 ?" in out and "주문 접수" in out
+
+
+@pytest.mark.parametrize("clock_et, market_end, ok", [
+    ((14, 45), 16, True),    # 평일 14:45 ET 정상
+    ((14, 54), 16, True),
+    ((14, 55), 16, False),   # cutoff_et 14:55
+    ((11, 59), 13, True),    # 반일장(13:00 마감): 금액 주문 마감 12:00 ET
+    ((12, 0), 13, False),
+    ((14, 45), 13, False),   # 반일장엔 14:45 대기 시각이 이미 장 밖
+])
+def test_close_window_requires_one_hour_before_market_end(monkeypatch, tmp_path, clock_et, market_end, ok):
+    toss, _ = _close_mode(monkeypatch, tmp_path, [], clock_et=clock_et)
+    day = main_module.datetime(2026, 12, 10, tzinfo=main_module.ET)
+    monkeypatch.setattr(toss, "us_regular_market_window",
+                        lambda: (day.replace(hour=9, minute=30), day.replace(hour=market_end)), raising=False)
+
+    problem = main_module._close_window_problem(toss, main_module.load_config())
+
+    assert (problem is None) == ok
+    if not ok:
+        assert "장 끝 60분 전" in problem
+
+
+def test_close_session_half_day_skips_with_logged_reason(monkeypatch, tmp_path, capsys):
+    toss, messages = _close_mode(monkeypatch, tmp_path, [{"ticker": "AAPL", "action": "BUY", "rating": "Buy"}],
+                                 clock_et=(12, 30))
+    day = main_module.datetime(2026, 12, 10, tzinfo=main_module.ET)
+    monkeypatch.setattr(toss, "us_regular_market_window",
+                        lambda: (day.replace(hour=9, minute=30), day.replace(hour=13)), raising=False)
+
+    main_module.run(dry_run=False, session="close")
+
+    assert toss.orders == []
+    assert "마감 전 세션을 건너뜁니다" in capsys.readouterr().out

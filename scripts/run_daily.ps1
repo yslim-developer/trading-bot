@@ -10,7 +10,8 @@ New-Item -ItemType Directory -Force -Path "logs" | Out-Null
 # 분석 시작은 한국시간 22:30 고정 (스케줄러 트리거). 매매는 orchestrator 가
 # config.yaml schedule.trade_time_et(09:31 ET = EST 23:31 / EDT 22:31 KST)까지 기다렸다가 실행하고,
 # 분석이 그 시각을 넘겨 끝나면(EDT 기간) 분석 직후 바로 매매한다.
-# close 세션은 KST 04:30 트리거 -> close_session.trade_time_et(15:45 ET = EST 05:45 / EDT 04:45 KST)까지 대기.
+# close 세션은 KST 04:30 트리거 -> close_session.trade_time_et(14:45 ET = EST 04:45 / EDT 03:45 KST)까지 대기.
+# 트리거는 KST 고정이라 DST 자동 조정 없음: 서머타임(EDT) 땐 close 트리거를 KST 03:30 으로 당겨야 한다.
 
 # 로그 로테이션: 날짜별 파일로 남기고, 30일보다 오래된 로그는 삭제
 $suffix = if ($Session -eq "close") { "-close" } else { "" }

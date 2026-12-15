@@ -139,7 +139,7 @@ def test_regime_switch_defaults_when_absent(tmp_path, monkeypatch):
     assert config.regime_switch.confirm_days == 2
     assert config.regime_switch.max_deploy_pct == 90.0
     assert (config.close_trade_time_et, config.close_cutoff_et, config.close_block_open_traded) == (
-        "15:45", "15:55", True)
+        "14:45", "14:55", True)
 
 
 def test_regime_switch_parsed_from_yaml(tmp_path, monkeypatch):
@@ -185,7 +185,7 @@ def test_repo_config_close_session_defaults():
     import yaml
     raw = yaml.safe_load(open("config.yaml", encoding="utf-8"))
     assert raw["schedule"]["close_session"] == {
-        "run_time_kst": "04:30", "trade_time_et": "15:45", "cutoff_et": "15:55",
+        "run_time_kst": "04:30", "trade_time_et": "14:45", "cutoff_et": "14:55",
         "block_tickers_traded_in_open": True,
     }
 
